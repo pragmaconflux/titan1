@@ -1,4 +1,4 @@
-# Titan Decoder Engine
+# Titan Decoder Engine (Temporarily On-Pause)
 
 **Deterministic recursive payload decoding, forensic provenance, IOC extraction, detection, and analyst-oriented intelligence.**
 
