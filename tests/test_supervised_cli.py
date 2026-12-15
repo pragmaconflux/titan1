@@ -40,7 +40,9 @@ def _sample() -> bytes:
     dropper = f"var s = WScript.CreateObject('WScript.Shell');\nvar b = '{blob}';\n"
     buffer = BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("invoice/dropper.js", dropper)
+        # ZipInfo's fixed default timestamp keeps both CLI inputs identical.
+        entry = zipfile.ZipInfo("invoice/dropper.js")
+        archive.writestr(entry, dropper, compress_type=zipfile.ZIP_DEFLATED)
     return buffer.getvalue()
 
 
