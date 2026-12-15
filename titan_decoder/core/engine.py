@@ -1,4 +1,4 @@
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, cast
 import logging
 from pathlib import Path
 import time
@@ -49,6 +49,7 @@ from .analyzers.executable_formats import (
     MachOAnalyzer,
     VirtualDiskAnalyzer,
 )
+from .analyzers.carving import EmbeddedPayloadAnalyzer
 from .analyzers.steganography import SteganographyAnalyzer
 from .analyzers.emulation import X86ShellcodeEmulationAnalyzer
 from .analyzers.structured import (
@@ -74,6 +75,9 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "1.2"
 
+# Size of the reporting excerpt each node carries as ``content_preview``.
+CONTENT_PREVIEW_BYTES = 2000
+
 
 class AnalysisNode:
     """Represents a node in the analysis tree."""
@@ -82,7 +86,8 @@ class AnalysisNode:
         # Retain an in-memory reference for bounded post-analysis scanners. Raw
         # bytes are deliberately excluded from the JSON report.
         self._data = data
-        self.id = None  # Set by engine
+        # Assigned by the engine when the node joins the graph.
+        self.id: Optional[int] = None
         self.parent = parent_id
         self.depth = depth
         self.method = method
@@ -94,11 +99,13 @@ class AnalysisNode:
         # Preview is used for downstream IOC and lightweight forensics extraction.
         # Keep it small enough to avoid memory bloat but large enough to capture
         # meaningful context beyond headers.
-        self.content_preview = data[:2000].decode("utf-8", errors="ignore")
+        self.content_preview = data[:CONTENT_PREVIEW_BYTES].decode(
+            "utf-8", errors="ignore"
+        )
 
         # Scoring information
         self.decode_score = 0.0
-        self.decoder_used = None
+        self.decoder_used: Optional[str] = None
         self.pruned = False
         self.analysis_state = "pending"
         self.termination_reason: Optional[str] = None
@@ -109,6 +116,12 @@ class AnalysisNode:
         # record filled in by the engine once the tree is complete.
         self.artifact_name: Optional[str] = None
         self.provenance: Optional[Dict[str, Any]] = None
+        # Set when a composing pass (embedded-payload carving) produced this
+        # node, so provenance names the pass that actually recovered it rather
+        # than whichever analyzer later claimed the parent, and records the
+        # byte offset the region was carved from.
+        self.produced_by: Optional[str] = None
+        self.source_offset: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -156,6 +169,12 @@ class TitanEngine:
             self.config.get("analyzer_timeout_seconds", self.decode_timeout_seconds)
         )
         self.max_memory_mb = int(self.config.get("max_memory_mb", 1024))
+        self.max_ioc_scan_bytes = max(
+            0, int(self.config.get("max_ioc_scan_bytes", 1024 * 1024))
+        )
+        self.max_ioc_scan_total_bytes = max(
+            0, int(self.config.get("max_ioc_scan_total_bytes", 8 * 1024 * 1024))
+        )
 
         self.include_decision_trace = bool(
             self.config.get("include_decision_trace", False)
@@ -342,6 +361,28 @@ class TitanEngine:
             self.analyzers.append(DexAnalyzer())
         if self.config.get("analyzers", {}).get("x86_shellcode_emulation", True):
             self.analyzers.append(X86ShellcodeEmulationAnalyzer())
+        if self.config.get("analyzers", {}).get("embedded_payload", True):
+            self.analyzers.append(
+                EmbeddedPayloadAnalyzer(
+                    {
+                        "max_carved_artifacts": self.config.get(
+                            "max_carved_artifacts", 8
+                        ),
+                        "max_carved_artifact_size": self.config.get(
+                            "max_carved_artifact_size", 4 * 1024 * 1024
+                        ),
+                        "max_carved_total_size": self.config.get(
+                            "max_carved_total_size", 16 * 1024 * 1024
+                        ),
+                        "max_carve_scan_bytes": self.config.get(
+                            "max_carve_scan_bytes", 4 * 1024 * 1024
+                        ),
+                        "min_carved_run_length": self.config.get(
+                            "min_carved_run_length", 24
+                        ),
+                    }
+                )
+            )
         if self.config.get("analyzers", {}).get("steganography", True):
             media_config = {
                 "max_media_artifacts": self.config.get("max_media_artifacts", 8),
@@ -389,9 +430,14 @@ class TitanEngine:
         # Load plugins
         self.plugin_manager.load_plugins()
 
-        # Add plugin decoders and analyzers
-        self.decoders.extend(self.plugin_manager.get_decoders())
-        self.analyzers.extend(self.plugin_manager.get_analyzers())
+        # Add plugin decoders and analyzers. PluginDecoder/PluginAnalyzer are
+        # a separate ABC pair on purpose: the published Plugin API stays
+        # decoupled from these internal base classes so the former can hold
+        # its version contract while the latter change. They are structurally
+        # compatible with what the pipelines call, which is what the cast
+        # records.
+        self.decoders.extend(cast(List[Decoder], self.plugin_manager.get_decoders()))
+        self.analyzers.extend(cast(List[Analyzer], self.plugin_manager.get_analyzers()))
 
         # Deterministic ordering across runs/environments. Decode-score ties
         # resolve to the first decoder tried, so this sort is what makes tie
@@ -446,6 +492,8 @@ class TitanEngine:
         is_decoded_content: bool = False,
         artifact_name: Optional[str] = None,
         is_analyzer_metadata: bool = False,
+        produced_by: Optional[str] = None,
+        source_offset: Optional[int] = None,
     ) -> None:
         """Recursively analyze a blob of data with intelligent scoring and pruning."""
         if self._cancelled():
@@ -509,6 +557,8 @@ class TitanEngine:
         node = AnalysisNode(data, parent_id, depth, "ANALYZE")
         node.id = len(self.nodes)
         node.artifact_name = artifact_name
+        node.produced_by = produced_by
+        node.source_offset = source_offset
         self.nodes.append(node)
         self._emit_progress(
             "analysis",
@@ -577,6 +627,14 @@ class TitanEngine:
             # resolution relies on. Restore the invariant before scoring.
             self.decoders.sort(key=lambda d: getattr(d, "name", ""))
 
+        # Composing passes (embedded-payload carving) run first and do not
+        # consume the single analyzer slot below: a host file is still worth
+        # analyzing as its own format after its embedded blobs are carved out.
+        self._run_composing_analyzers(data, node, depth)
+        if self._cancelled():
+            self._analysis_limitations.add("analysis_cancelled")
+            return
+
         # Prefer archive analyzers before heuristic decoders.
         # This avoids cases where a container format (e.g., ZIP) is "successfully"
         # decoded by something like XOR/ROT13, preventing extraction of embedded artifacts.
@@ -584,7 +642,9 @@ class TitanEngine:
             if self._cancelled():
                 self._analysis_limitations.add("analysis_cancelled")
                 return
-            if analyzer.can_analyze(data):
+            if getattr(analyzer, "composes", False):
+                continue
+            if self._probe(analyzer, analyzer.can_analyze, data, node, "analyzer"):
                 logger.info(f"Using analyzer: {analyzer.name}")
                 started = time.monotonic()
                 try:
@@ -612,7 +672,7 @@ class TitanEngine:
                         # never score-pruned (is_decoded_content=True); the
                         # depth limit and global node cap inside analyze_blob
                         # are what bound the fan-out.
-                        metadata_names = getattr(
+                        metadata_names: frozenset[str] = getattr(
                             analyzer, "metadata_artifact_names", frozenset()
                         )
                         for name, content in extracted:
@@ -663,8 +723,7 @@ class TitanEngine:
             if self._cancelled():
                 self._analysis_limitations.add("analysis_cancelled")
                 return
-            can_decode_result = decoder.can_decode(data)
-            if can_decode_result:
+            if self._probe(decoder, decoder.can_decode, data, node, "decoder"):
                 logger.debug(f"Trying decoder: {decoder.name}")
                 started = time.monotonic()
                 try:
@@ -747,6 +806,120 @@ class TitanEngine:
         if best_score < self.pruning_engine.min_score_threshold:
             node.pruned = True
 
+    def _record_unenforceable_bounds(self) -> None:
+        """Flag configured bounds this process cannot actually enforce.
+
+        Titan advertises per-operation timeouts and a memory ceiling. Both
+        depend on the host: SIGALRM is POSIX-and-main-thread-only, so the
+        desktop UI's analysis thread has no per-operation timeout on any
+        platform, and without psutil or ``resource`` there is no way to read
+        process memory. Silently degrading would let a report claim bounds
+        nothing checked, so the limitation is recorded in the report instead.
+        """
+        if self.decode_timeout_seconds or self.analyzer_timeout_seconds:
+            if not self.resource_manager.timeout_enforcement_available():
+                self._analysis_limitations.add("operation_timeout_unenforced")
+        if (
+            self.max_memory_mb
+            and not self.resource_manager.memory_enforcement_available()
+        ):
+            self._analysis_limitations.add("memory_bound_unenforced")
+
+    def _probe(self, component, check, data: bytes, node, kind: str) -> bool:
+        """Run a component's can_decode/can_analyze, containing any failure.
+
+        Probes parse hostile bytes as much as the work itself does -- a ZIP
+        probe opens the central directory -- yet ran unguarded, so one
+        component's unexpected exception aborted the whole analysis. A
+        failing probe now means "not applicable", recorded like any other
+        component failure.
+        """
+        try:
+            return bool(check(data))
+        except Exception as e:
+            logger.warning(f"{kind.capitalize()} {component.name} probe failed: {e}")
+            if self.include_decision_trace:
+                self.decision_trace.append(
+                    {
+                        "node_id": node.id,
+                        "type": kind,
+                        "name": component.name,
+                        "success": False,
+                        "duration_ms": 0,
+                        "error": f"probe: {e}",
+                    }
+                )
+            return False
+
+    def _run_composing_analyzers(
+        self, data: bytes, node: "AnalysisNode", depth: int
+    ) -> None:
+        """Run analyzers that add artifacts without claiming the node.
+
+        Embedded-payload carving is orthogonal to format analysis: the host is
+        still a script/document/archive after its encoded regions are carved
+        out, so these passes run first and the main analyzer loop skips them.
+        Each carved child records the producing pass and the byte offset it was
+        recovered from, so provenance stays truthful even when a different
+        analyzer later claims the parent.
+        """
+        for analyzer in self.analyzers:
+            if not getattr(analyzer, "composes", False):
+                continue
+            if self._cancelled():
+                return
+            started = time.monotonic()
+            try:
+                with self.resource_manager.timeout_context(
+                    self.analyzer_timeout_seconds,
+                    operation_name=f"analyzer:{analyzer.name}",
+                ):
+                    payloads = analyzer.carve(data)
+            except Exception as exc:
+                logger.error(f"Analyzer {analyzer.name} failed: {exc}")
+                if self.include_decision_trace:
+                    self.decision_trace.append(
+                        {
+                            "node_id": node.id,
+                            "type": "analyzer",
+                            "name": analyzer.name,
+                            "success": False,
+                            "error": str(exc),
+                        }
+                    )
+                continue
+
+            if not payloads:
+                continue
+
+            node.analysis_state = "extracted"
+            if node.method == "ANALYZE":
+                node.method = f"ANALYZE_{analyzer.name}"
+            node.termination_reason = (
+                f"Carved {len(payloads)} embedded payload(s) with {analyzer.name}."
+            )
+            if self.include_decision_trace:
+                self.decision_trace.append(
+                    {
+                        "node_id": node.id,
+                        "type": "analyzer",
+                        "name": analyzer.name,
+                        "success": True,
+                        "duration_ms": int((time.monotonic() - started) * 1000),
+                        "extracted_count": len(payloads),
+                    }
+                )
+            for payload in payloads:
+                self.analyze_blob(
+                    payload.data,
+                    node.id,
+                    depth + 1,
+                    is_decoded_content=True,
+                    artifact_name=payload.name,
+                    produced_by=analyzer.name,
+                    source_offset=payload.offset,
+                )
+
     def _finalize_provenance(self) -> None:
         """Attach a first-class provenance record to every node.
 
@@ -757,7 +930,7 @@ class TitanEngine:
         known, and a human-readable reason — enough for an analyst (or a court)
         to retrace the derivation from the root input to any artifact.
         """
-        by_id = {n.id: n for n in self.nodes}
+        by_id: Dict[Optional[int], AnalysisNode] = {n.id: n for n in self.nodes}
         for node in self.nodes:
             if node.parent is None:
                 node.provenance = {
@@ -782,6 +955,14 @@ class TitanEngine:
                 origin = "derive"
             confidence = getattr(parent, "decode_score", None) if parent else None
 
+            # A composing pass names itself: the parent may have been claimed
+            # by a different analyzer afterwards, and attributing a carved
+            # region to that analyzer would misstate how it was recovered.
+            if node.produced_by:
+                producer = node.produced_by
+                origin = "carve"
+                confidence = None
+
             if node.artifact_name:
                 reason = (
                     f"{origin} of artifact '{node.artifact_name}' from node "
@@ -792,6 +973,9 @@ class TitanEngine:
             if isinstance(confidence, (int, float)):
                 reason += f" (confidence {confidence:.3f})"
 
+            if node.source_offset is not None:
+                reason += f" at offset 0x{node.source_offset:x}"
+
             node.provenance = {
                 "origin": origin,
                 "produced_by": producer,
@@ -799,6 +983,7 @@ class TitanEngine:
                 "parent_sha256": getattr(parent, "sha256", None) if parent else None,
                 "confidence": confidence,
                 "artifact_name": node.artifact_name,
+                "source_offset": node.source_offset,
                 "reason": reason,
             }
 
@@ -881,7 +1066,12 @@ class TitanEngine:
 
         limitations = sorted(self._analysis_limitations)
 
-        if limitations:
+        # Missing host controls are warnings. Only an actual interruption
+        # means analysis stopped at a configured limit.
+        if self._analysis_limitations - {
+            "memory_bound_unenforced",
+            "operation_timeout_unenforced",
+        }:
             status = "limited"
             summary = (
                 "Analysis stopped at a configured safety limit; the payload may be "
@@ -936,6 +1126,7 @@ class TitanEngine:
         self._seen_hashes = set()
         self._node_cap_reached = False
         self._analysis_limitations = set()
+        self._record_unenforceable_bounds()
         self.decision_trace = []
         self._reset_optional_decoders()
         self.analyze_blob(input_data, None, 0)
@@ -947,16 +1138,16 @@ class TitanEngine:
             (time.monotonic() - (self._analysis_started_monotonic or 0)) * 1000
         )
 
-        # Extract IOCs from every node's preview, not just Text-classified ones.
-        # Malware routinely embeds C2 URLs/IPs in otherwise-binary content (config
-        # blobs, shellcode, a readable URL followed by binary padding), which the
-        # Text-only filter silently dropped. content_preview exists for all nodes,
-        # and the IOC regexes are specific enough that binary noise contributes
-        # essentially no false positives (URLs need "http://", IPs are
-        # ipaddress-validated dotted quads).
-        all_text = "\n".join(
-            node.content_preview for node in self.nodes if node.content_preview
-        )
+        # Extract IOCs from every node's full content, not just Text-classified
+        # ones. Malware routinely embeds C2 URLs/IPs in otherwise-binary content
+        # (config blobs, shellcode, a readable URL followed by binary padding),
+        # which the Text-only filter silently dropped. Scanning content_preview
+        # dropped them again: the preview is a 2KB reporting excerpt, so an
+        # indicator past byte 2000 of any artifact was invisible to the IOC
+        # stage even though the bytes were retained. The regexes are specific
+        # enough that binary noise contributes essentially no false positives
+        # (URLs need "http://", IPs are ipaddress-validated dotted quads).
+        all_text = "\n".join(self._ioc_scan_texts())
 
         report: Dict[str, Any] = {
             "meta": {
@@ -989,13 +1180,45 @@ class TitanEngine:
 
         return report
 
+    def _ioc_scan_texts(self) -> List[str]:
+        """Return per-node text for IOC extraction, bounded per node.
+
+        Prefers the retained payload over ``content_preview`` so indicators are
+        recovered from the whole artifact rather than its 2KB reporting
+        excerpt. ``max_ioc_scan_bytes`` caps each node independently, which
+        keeps the joined buffer proportional to the node cap instead of to
+        total decoded volume. Truncation is applied on a byte boundary, so an
+        indicator straddling the cap is dropped rather than half-reported.
+        """
+        texts: List[str] = []
+        # The per-node window alone left the aggregate at node cap x 1MB, and
+        # IOC extraction runs after the engine's deadline checks, so the
+        # analysis timeout never bounded it. Each node is still guaranteed
+        # its reporting preview's worth of scan -- the original behavior -- so
+        # the aggregate cap can only ever reduce the *extra* coverage, never
+        # scan less than before the window was widened.
+        remaining = self.max_ioc_scan_total_bytes
+        for node in self.nodes:
+            data = getattr(node, "_data", None)
+            window = min(self.max_ioc_scan_bytes, max(remaining, CONTENT_PREVIEW_BYTES))
+            if isinstance(data, (bytes, bytearray)) and window:
+                chunk = bytes(data[:window])
+                remaining = max(0, remaining - len(chunk))
+                text = chunk.decode("utf-8", errors="ignore")
+            else:
+                text = node.content_preview
+            if text:
+                texts.append(text)
+        return texts
+
     def artifact_payloads(self) -> List[tuple[int, bytes]]:
         """Return raw node payloads for in-process scanners, never serialization."""
-        return [
-            (int(node.id), node._data)
-            for node in self.nodes
-            if node.id is not None and isinstance(node._data, bytes)
-        ]
+        payloads: List[tuple[int, bytes]] = []
+        for node in self.nodes:
+            if node.id is None or not isinstance(node._data, bytes):
+                continue
+            payloads.append((node.id, node._data))
+        return payloads
 
     def _build_run_manifest(self) -> Dict[str, Any]:
         """Build a reproducible manifest describing how the run was configured."""

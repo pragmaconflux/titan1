@@ -185,6 +185,14 @@ class AssuranceEngine:
         return value
 
     def _decoding_control(self, outcome: Mapping[str, Any]) -> dict[str, Any]:
+        if outcome.get("complete") and outcome.get("limitations"):
+            return self._control(
+                "complete_decoding",
+                "Complete decoding",
+                "unavailable",
+                "Decoding finished with reported limitations.",
+                outcome["limitations"],
+            )
         if bool(outcome.get("complete")):
             return self._control(
                 "complete_decoding",

@@ -9,6 +9,7 @@
       "DEX",
       "ELF",
       "Email",
+      "EmbeddedPayload",
       "MSI",
       "Mach-O",
       "OfficeOOXML",
@@ -72,7 +73,11 @@
   "source_files": [
     {
       "path": "titan_decoder/core/analyzers/base.py",
-      "sha256": "319ed2c6c46dfd14d1ae0a42c4061729595e98bb96881e5a448791262b62e84b"
+      "sha256": "6670719368899ffdcf1f945d399fb42a9e8ef6541f756aa3fbd24f296ab914f0"
+    },
+    {
+      "path": "titan_decoder/core/analyzers/carving.py",
+      "sha256": "8ce4f73978da7b331fccf519b8078bf0a3842fcbe3af7f5a50a1cb57a47fd0c5"
     },
     {
       "path": "titan_decoder/core/analyzers/emulation.py",
@@ -80,7 +85,7 @@
     },
     {
       "path": "titan_decoder/core/analyzers/executable_formats.py",
-      "sha256": "c6ec2adb44602f5b44625a4792f9a7a58e2da4a960b6d751e55257c727c3e75b"
+      "sha256": "ca18a2dda0da85b01f9553543422d60da794aba4f22b91510fd86222da3ef191"
     },
     {
       "path": "titan_decoder/core/analyzers/steganography.py",
@@ -88,15 +93,15 @@
     },
     {
       "path": "titan_decoder/core/analyzers/structured.py",
-      "sha256": "526f807329df8e147b60ca322964b486a4a4c2acfbbf47c44e8383f3affb8eea"
+      "sha256": "cd56cd88d7879a1eb0a2ba88adce11bdb962976db3ed217498b1f92ad69a40aa"
     },
     {
       "path": "titan_decoder/decoders/advanced.py",
-      "sha256": "c0210ded0a52bd6fd6668081929f6bc97246712f6f3ca516df055c1b5e4367a3"
+      "sha256": "201a160a4aae289eace36070c8a43ac3f8f0224533d05cc90ed9b109b0647049"
     },
     {
       "path": "titan_decoder/decoders/base.py",
-      "sha256": "08005162c908fe97214037dc6d8637536bc35dfb33feb60fad812a66aa631571"
+      "sha256": "f7a9acfff49b8e63f32fba12856015bb34f6bcbc87d277f5f178700d47eb77d4"
     },
     {
       "path": "titan_decoder/decoders/cfb.py",

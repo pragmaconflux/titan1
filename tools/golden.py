@@ -45,6 +45,14 @@ _VOLATILE_META = ("analysis_id", "started_at", "finished_at", "duration_ms", "ve
 def normalize_report(report: Dict) -> Dict:
     """Return a copy of ``report`` with run-to-run-variable fields removed."""
     r = copy.deepcopy(report)
+    # Host capabilities vary across the matrix. Keep actual limit hits.
+    outcome = r.get("analysis_outcome")
+    if isinstance(outcome, dict) and isinstance(outcome.get("limitations"), list):
+        outcome["limitations"] = [
+            value
+            for value in outcome["limitations"]
+            if value not in {"memory_bound_unenforced", "operation_timeout_unenforced"}
+        ]
     meta = r.get("meta")
     if isinstance(meta, dict):
         for k in _VOLATILE_META:

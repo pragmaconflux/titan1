@@ -1,13 +1,102 @@
 from abc import ABC, abstractmethod
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Optional, Protocol, Sequence, Tuple
+import json
+import copy
 from hashlib import sha256
 import zipfile
 import tarfile
 import io
 import re
 import struct
+import lzma
+import zlib
 
 from ...utils.helpers import entropy, looks_like_zip
+
+# Everything zipfile raises on hostile input. BadZipFile alone misses most of
+# it: an unknown "version needed" or compression method is NotImplementedError,
+# a UTF-8-flagged name with invalid bytes is UnicodeDecodeError, a truncated
+# member is EOFError or zlib.error, a bad password RuntimeError. A bit-flipped
+# ZIP reaching an analyzer that caught only BadZipFile aborted the analysis.
+ZIP_ERRORS: Tuple[type[BaseException], ...] = (
+    zipfile.BadZipFile,
+    zipfile.LargeZipFile,
+    NotImplementedError,
+    RuntimeError,
+    OSError,
+    EOFError,
+    ValueError,
+    zlib.error,
+    lzma.LZMAError,
+    struct.error,
+)
+
+
+def bounded_summary(summary: dict[str, Any], limit: int) -> bytes | None:
+    """Serialize an analyzer summary as valid JSON within ``limit`` bytes.
+
+    Slicing the serialized form to a byte budget -- ``encoded[: max_item]`` --
+    cuts mid-token and emits an unparseable artifact, silently, because
+    nothing downstream re-validates analyzer metadata. A hostile input only
+    has to make the summary large enough to trip the per-artifact cap: an
+    email with enough attachment filenames did it, and the resulting
+    ``email_summary.json`` ended mid-string.
+
+    Drop recorded entries instead, longest list first, and mark the record so
+    a reader can tell it is partial. Returns ``None`` when not even a minimal
+    record fits, so the caller omits the artifact rather than emitting broken
+    JSON.
+    """
+    limit = max(1, int(limit))
+
+    def encode(value: dict[str, Any]) -> bytes:
+        return json.dumps(value, indent=2, sort_keys=True).encode("utf-8")
+
+    encoded = encode(summary)
+    if len(encoded) <= limit:
+        return encoded
+
+    trimmed = copy.deepcopy(summary)
+    trimmed["truncated"] = True
+    while len(encode(trimmed)) > limit:
+        candidates = [
+            (len(value), key)
+            for key, value in trimmed.items()
+            if isinstance(value, list) and value
+        ]
+        if not candidates:
+            break
+        _length, key = max(candidates)
+        # Halve rather than pop: a summary with thousands of entries would
+        # otherwise re-serialize thousands of times to converge.
+        trimmed[key] = trimmed[key][: len(trimmed[key]) // 2]
+
+    encoded = encode(trimmed)
+    if len(encoded) <= limit:
+        return encoded
+
+    minimal = encode({"analyzer": summary.get("analyzer", ""), "truncated": True})
+    return minimal if len(minimal) <= limit else None
+
+
+class CarvedArtifact(Protocol):
+    """A region a composing analyzer recovered from inside a host buffer.
+
+    Declared structurally so the engine can consume carved artifacts without
+    importing the carving module, which imports this one.
+    """
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def data(self) -> bytes: ...
+
+    @property
+    def offset(self) -> int: ...
+
+    @property
+    def encoding(self) -> str: ...
 
 
 class Analyzer(ABC):
@@ -28,6 +117,27 @@ class Analyzer(ABC):
     def name(self) -> str:
         """Name of the analyzer."""
         pass
+
+    @property
+    def composes(self) -> bool:
+        """Whether this analyzer runs *in addition to* the analyzer that claims
+        the node, rather than competing for the single analyzer slot.
+
+        The main loop stops at the first analyzer that claims a node, which is
+        right for format analyzers (a ZIP is not also an RTF) but wrong for
+        orthogonal passes like embedded-payload carving: a script is still a
+        script when it also carries a base64 blob. Composing analyzers are run
+        by their own pass and skipped by the main loop."""
+        return False
+
+    def carve(self, data: bytes) -> Sequence[CarvedArtifact]:
+        """Return regions recovered from inside ``data``.
+
+        Only called on analyzers that report ``composes``; the default keeps
+        the contract on the interface rather than leaving the engine to reach
+        for an attribute the base class never declares.
+        """
+        return []
 
     @property
     def metadata_artifact_names(self) -> frozenset:
@@ -125,14 +235,15 @@ class ZipAnalyzer(Analyzer):
                     content = zip_file.read(info, pwd=password)
                     extracted.append((info.filename, content))
                     break
-                except (RuntimeError, NotImplementedError, zipfile.BadZipFile):
-                    # Wrong password, unsupported encryption, or corrupt entry.
+                except ZIP_ERRORS:
+                    # Wrong password, unsupported method, or corrupt entry: skip
+                    # this member, keep its siblings.
                     continue
         return extracted
 
     def _pre_scan_zip(self, zip_file: zipfile.ZipFile) -> List[zipfile.ZipInfo]:
         """Pre-scan ZIP contents for safety issues. Returns safe entries."""
-        safe_files = []
+        safe_files: List[zipfile.ZipInfo] = []
         # Track the running total incrementally. Recomputing
         # ``sum(getinfo(f).file_size ...)`` on every iteration made this O(n^2):
         # a small crafted archive with many tiny entries (which never trip the
@@ -263,7 +374,12 @@ class TarAnalyzer(Analyzer):
         extracted = []
         for member in safe_members:
             try:
-                content = tar_file.extractfile(member).read()
+                # extractfile returns None for non-regular members (dirs,
+                # symlinks, devices); those carry no content to extract.
+                stream = tar_file.extractfile(member)
+                if stream is None:
+                    continue
+                content = stream.read()
                 extracted.append((member, content))
             except Exception:
                 # Skip files that can't be read
@@ -272,7 +388,7 @@ class TarAnalyzer(Analyzer):
 
     def _pre_scan_tar(self, tar_file: tarfile.TarFile) -> List[tarfile.TarInfo]:
         """Pre-scan TAR contents for safety issues. Returns list of safe TarInfo objects."""
-        safe_members = []
+        safe_members: List[tarfile.TarInfo] = []
         # Incremental running total; recomputing ``sum(m.size ...)`` per member
         # was O(n^2) and let a many-entry archive hang pre-scan.
         current_safe_size = 0
@@ -1203,7 +1319,7 @@ class PEAnalyzer(Analyzer):
             "formats": formats,
         }
 
-    def _extract_pe_metadata(self, data: bytes) -> Dict[str, Any]:
+    def _extract_pe_metadata(self, data: bytes) -> Optional[Dict[str, Any]]:
         """Extract key metadata from PE file."""
         try:
             # DOS header
@@ -1484,7 +1600,7 @@ class ELFAnalyzer(Analyzer):
             return [("elf_metadata.json", metadata_json)]
         return []
 
-    def _extract_elf_metadata(self, data: bytes) -> Dict[str, Any]:
+    def _extract_elf_metadata(self, data: bytes) -> Optional[Dict[str, Any]]:
         """Extract key metadata from ELF file."""
         try:
             if len(data) < 64:

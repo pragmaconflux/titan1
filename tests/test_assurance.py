@@ -18,9 +18,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _analyzed_text():
-    return TitanEngine(Config()).run_analysis(
-        b"This is a normal readable sentence with spaces and punctuation."
-    )
+    # Model a fully capable host for the positive assurance scenarios.
+    # Real host limitations are exercised separately below.
+    engine = TitanEngine(Config())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            engine.resource_manager, "timeout_enforcement_available", lambda: True
+        )
+        patch.setattr(
+            engine.resource_manager, "memory_enforcement_available", lambda: True
+        )
+        return engine.run_analysis(
+            b"This is a normal readable sentence with spaces and punctuation."
+        )
 
 
 def _root_hash(report):
@@ -65,6 +75,19 @@ def test_all_applicable_controls_can_reach_no_malicious_evidence(tmp_path):
     assert result["all_required_controls_passed"] is True
     assert result["controls_satisfied"] == 6
     assert "not a guarantee" in result["summary"]
+
+
+@pytest.mark.parametrize(
+    "warning", ["memory_bound_unenforced", "operation_timeout_unenforced"]
+)
+def test_host_warning_blocks_reassurance_even_for_trusted_text(tmp_path, warning):
+    report = _analyzed_text()
+    report["analysis_outcome"]["limitations"] = [warning]
+    assurance = AssuranceEngine(
+        {"trusted_hashes_path": str(_trust_hash(tmp_path, _root_hash(report)))}
+    )
+    assurance.run_static_checks(report)
+    assert assurance.evaluate(report)["verdict"] == "INDETERMINATE"
 
 
 def test_executable_content_requires_hash_bound_vm_attestation(tmp_path):

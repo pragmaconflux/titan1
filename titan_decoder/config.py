@@ -22,6 +22,13 @@ class Config:
         "max_memory_mb": 1024,
         # Output/telemetry
         "include_decision_trace": False,
+        # Bytes of each node's content scanned for IOCs. Node previews are
+        # capped at 2KB for reporting; indicators must be recovered from the
+        # full artifact, so this bound is separate and much larger.
+        "max_ioc_scan_bytes": 1024 * 1024,
+        # Aggregate across all nodes. Every node still gets at least its 2KB
+        # preview scanned, so this only bounds the extra coverage.
+        "max_ioc_scan_total_bytes": 8 * 1024 * 1024,
         "max_zip_files": 25,
         "max_zip_total_size": 10 * 1024 * 1024,  # 10MB
         "max_zip_file_size": 50 * 1024 * 1024,  # 50MB per file
@@ -31,6 +38,14 @@ class Config:
         "max_tar_files": 25,
         "max_tar_total_size": 10 * 1024 * 1024,  # 10MB
         "max_tar_file_size": 50 * 1024 * 1024,  # 50MB per file
+        # Embedded-payload carving bounds. Carving recovers encoded regions
+        # from inside a host file (a base64 blob in a script variable, a hex
+        # blob in an XML attribute), which whole-buffer decoders cannot reach.
+        "max_carved_artifacts": 8,
+        "max_carved_artifact_size": 4 * 1024 * 1024,
+        "max_carved_total_size": 16 * 1024 * 1024,
+        "max_carve_scan_bytes": 4 * 1024 * 1024,
+        "min_carved_run_length": 24,
         # Static image/media steganography extraction bounds.
         "max_media_artifacts": 8,
         "max_media_total_size": 8 * 1024 * 1024,
@@ -94,6 +109,7 @@ class Config:
             "macho": True,
             "dex": True,
             "x86_shellcode_emulation": True,
+            "embedded_payload": True,
             "steganography": True,
             "email": True,
             "office": True,

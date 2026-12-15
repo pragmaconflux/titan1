@@ -2,6 +2,293 @@
 
 ## Unreleased
 
+Whole-engine fuzzing campaign (findings fixed, harnesses kept):
+
+- Make domain and email extraction linear. Unbounded label repetition was
+  harmless against the 2KB preview but quadratic once IOC extraction scanned
+  whole artifacts: `"a." * 524288` did not finish in five minutes. Repetition
+  is now bounded by the RFC limits, which changes no match for a valid name,
+  and a separate 8MB aggregate budget (`max_ioc_scan_total_bytes`) bounds the
+  joined scan buffer.
+- Cap Base58 candidates at 4096 characters. Decoding is big-integer
+  arithmetic, quadratic in length; a 4MB base64-shaped run, reachable from
+  plain prose, would have taken over an hour.
+- Reject domains over 253 characters and emails over 254 (or with an
+  overlong host). Fused label runs matched as a single host.
+- Stop URLs at control characters. NUL and C0/C1 bytes were captured into
+  URL indicators.
+- Compare analyst citations against raw evidence values instead of a
+  JSON-escaped dump. Any indicator with a non-ASCII or control character could
+  never be found in its own evidence, so the engine's own deterministic answer
+  failed validation.
+- Contain failures in decoder and analyzer probes. A bit-flipped ZIP made
+  `zipfile` raise `NotImplementedError` from the OOXML probe, which caught
+  only `BadZipFile`, and the engine called probes unguarded, so the whole
+  analysis aborted. Probes are now guarded like the work itself, and every
+  ZIP call site catches the full set of errors `zipfile` raises
+  (`ZIP_ERRORS`); a corrupt member is skipped without dropping its siblings.
+- Keep `--stdout json` parseable under `--perf-profile`; profile output and
+  analysis errors now go to stderr.
+- Fix the profiler's numbers: the top-functions table read per-call tottime
+  instead of cumulative time (every entry showed ~0s), "function calls"
+  counted distinct functions, and CPU% was a 100ms sample taken *after* the
+  run.
+- Make `--quiet` suppress per-node INFO logs, and accept
+  `--fail-on-risk-level` in any case.
+- Add `fuzz/fuzz_e2e.py` (mutated inputs through the real CLI, with schema,
+  provenance, export, determinism, and analyst-validation invariants),
+  `fuzz/fuzz_cli.py` (batch, deep scan, supervised, correlation, vault,
+  evidence, forensics, redaction), and `fuzz/fuzz_complexity.py`
+  (super-linear cost sweep across every component), all run weekly.
+  Regressions are pinned in `tests/test_fuzz_regressions.py`.
+
+Supervised analysis on the single-file path:
+
+- Add `titan cli --file X --supervised`, running core analysis in a spawned
+  worker with OS-enforced timeout and memory limits. The bounds Titan
+  advertises are now enforced on the primary workflow rather than only
+  reported as unenforceable.
+- Produce the same report the in-process path does, field for field, apart
+  from `meta.supervised`, which records the bounds the OS held for that run.
+- Run assurance static checks and YARA artifact scanning **inside** the worker.
+  Node payloads are excluded from the serialized report, so scanning in the
+  parent would see an empty payload list and record a *completed* scan with no
+  matches — indistinguishable from a clean verdict nobody produced.
+- Record a YARA scan with no available payloads as `unavailable` with a reason
+  instead of as a completed empty scan, so the false-clean is unreachable by
+  any caller, not just this one.
+- Exit 2 with an `indeterminate` status and no report when a worker times out,
+  exceeds its memory limit, or dies. Termination is never a clean result.
+- Share the run-mode metadata block between both paths, so a supervised report
+  is no less auditable than the mode it replaces.
+
+Type-assurance ratchet (complete):
+
+- Empty the mypy exemption list. Every module in the package now type-checks
+  with no `ignore_errors`, guarded by `tests/test_mypy_ratchet.py`, which
+  fails if an exemption returns or if anything stops type-checking.
+- Narrow the sqlite stores. `VaultStore` and `CorrelationStore` are context
+  managers whose query methods are only valid inside the `with` block, but
+  they reached through a `Connection | None` directly, so using one outside
+  its context failed with `AttributeError: 'NoneType' has no attribute
+  'cursor'` instead of saying what was wrong. Both now go through an accessor
+  that raises a clear error.
+- Skip TAR members with no content. `extractfile()` returns `None` for
+  directories, symlinks, and devices, and `.read()` was called on it
+  unconditionally — the resulting `AttributeError` was swallowed by a
+  surrounding handler, so those members failed silently rather than being
+  skipped deliberately.
+- Correct `_extract_pe_metadata` and `_extract_elf_metadata`, which were
+  declared to return a dict but return `None` on malformed input. Both callers
+  already guarded for it; only the signatures were wrong.
+- Remove `core.engine`, `core.graph_export`, and `plugins` from the mypy
+  exemption list. The latter two already type-checked clean and were exempt
+  for no remaining reason; the engine needed ten fixes, all genuine
+  annotations rather than suppressions.
+- Put the composing-analyzer contract on the interface. The engine called
+  `analyzer.carve(...)` on a base class that never declared it — mypy caught
+  a real gap introduced with carving. `Analyzer.carve` now returns a
+  `Sequence[CarvedArtifact]`, a structural protocol declared where the engine
+  can use it without importing the carving module.
+- Declare `Decoder.enabled` on the base class. Smart detection switches
+  off-by-default decoders on mid-run and resets them afterwards, setting an
+  attribute the interface never mentioned.
+- Pin the remaining four exemptions with a recorded reason each in
+  `tests/test_mypy_ratchet.py`, which fails if one is re-added and if anything
+  outside the list stops type-checking.
+
+Analyzer output bounds:
+
+- Count analyzer summaries against `max_total`. They were spliced past the
+  collector that enforces it, so an analyzer's real ceiling was
+  `max_total + max_item` rather than the `max_total` it appears to declare,
+  and six of eleven cap-bearing analyzers overshot it — Email emitted 301
+  bytes against a 64-byte cap, ignoring it entirely. The summary takes
+  priority over extracted content when the budget is tight, since it records
+  what was found *and* what was dropped.
+- Bound and count `virtual_disk_metadata.json`, which was emitted with no
+  per-item truncation and no accounting at all, despite its `partitions` and
+  `artifacts` lists being derived from the input. It is bounded by the total
+  budget rather than `max_item`, because callers lower that knob to constrain
+  partition extraction while still expecting the full account.
+- Require `size_bound` of amplifying analyzers too. They declare their ceiling
+  through `max_total`/`max_total_size`, so a decoder-shaped cap lookup could
+  not see them; the attribute lookup is now per kind, and all eleven carry a
+  case.
+- Enforce the declared bound itself, not merely the presence of a case: a
+  `size_bound` case that emits more than it declares fails the gate even when
+  it does not assert extraction, which is how cases guarded by optional
+  modules stay meaningful.
+- Allow `derive_from` without a mutation, so a size-bound case can reuse the
+  component's own positive fixture instead of duplicating the payload.
+
+Analyzer summary validity:
+
+- Stop bounding analyzer summaries with a byte slice of serialized JSON.
+  `encoded[: max_item]` cut mid-token, so the Email, OOXML, RTF, MSI, and
+  OneNote summaries were emitted as unparseable JSON once they reached the
+  per-artifact cap — silently, since nothing downstream re-validates analyzer
+  metadata before it reaches the report, the graph, or the analyst evidence
+  ledger. Reaching the cap needs no crafted input: summary size grows with the
+  document, and an email with sixty attachment filenames was enough.
+- Trim recorded entries instead, longest list first, and mark the result
+  `"truncated": true` so a reader can tell the record is partial. When not even
+  a minimal record fits, the artifact is omitted rather than emitted broken.
+
+Size-bound calibration:
+
+- Require a `size_bound` case of every component that can amplify, derived
+  from the live registry rather than a hand-maintained list: exposing an
+  output cap is what makes the class meaningful. All nine amplifying decoders
+  (Gzip, Bz2, LZMA, ZLIB, RawDeflate, Brotli, Zstandard, PDF, OLE) now carry
+  one, and the gate fails if a component loses its case.
+- Do not require the class of one-to-one transforms such as ROT13 and Base64,
+  which cannot produce more output than their input warrants. Demanding it
+  there would manufacture fixtures that measure nothing.
+- Add `component_overrides` so a case can shrink a component's cap for its own
+  duration. Tripping the shipped 50 MB defaults honestly would mean committing
+  real decompression bombs and allocating 50 MB per case in CI. Only
+  attributes the component already defines may be overridden, values must be
+  positive integers, and the original is restored even when a case raises.
+- Add `expected_max_output_bytes`, which asserts the property all three
+  refusal shapes share: some decoders decline at recognition, some fail the
+  decode, and some truncate to the cap, and none may exceed the bound.
+
+Nested-chain measurement:
+
+- Measure multi-layer chains against the engine rather than per component, and
+  lock 21 of them in as a regression suite: transport over compression,
+  transport over transport, compression on the outside, three- and four-layer
+  stacks, chains carried inside a script host or an XML attribute, and a
+  `powershell -EncodedCommand` buried under gzip and base64. Twenty unwind to
+  the same innermost payload and surface its indicator.
+- Explain the permanently-zero `nested_chain` column in the calibration matrix
+  rather than carrying it as a to-do: it is a category error. The evaluator
+  runs one component in isolation and `GzipDecoder.can_decode(base64(gzip(x)))`
+  is False, so a nested case authored against a component would be scored as a
+  negative recognition case and would measure nothing about chaining.
+- Record the one miss with its reason: ROT13-wrapped base64 is declined by a
+  deliberate `Rot13Decoder` guard, since ROT13 on base64-shaped input is
+  almost always a false positive.
+- `size_bound` is now the single remaining per-component calibration gap, and
+  unlike `nested_chain` it is genuinely expressible there.
+
+Grounded analyst validation:
+
+- Require a citation on every factual line, not only on bullets. A fabricated
+  claim written as an ordinary sentence previously carried no citation and
+  passed validation unexamined.
+- Require cited evidence to actually support the claim: a line asserting a
+  concrete indicator (address, domain, URL, hash, rule id, ATT&CK technique)
+  is rejected unless that indicator appears in the evidence the line cites.
+  Checking only that a citation resolved accepted
+  `exfiltrates credentials to 10.0.0.5 [node:0]` whenever `node:0` existed.
+- Close the `Inference:` bypass: labeled inference may still go uncited, but
+  it may not introduce indicators that appear nowhere in the ledger.
+- Report the new failure mode as `unsupported_claim_lines` in
+  `validation_errors`. Rejection remains safe — the deterministic answer
+  ships instead.
+
+Decoder selection correctness:
+
+- Penalize decodes that destroy printable structure without producing anything
+  recognizable. Entropy reduction and printable *gain* both measure
+  improvement, so when the input is already fully printable neither can
+  separate a good decode from garbage and decoder cost alone decided the
+  winner. Decoding is winner-takes-all, so an even-length hex string — which
+  both Hex and Base64 accept — was interpreted as base64 and yielded
+  high-entropy noise instead of the clean ASCII Hex would have returned.
+- Competing interpretations are demoted, not discarded, so a lone spurious
+  decode still appears in the graph with an honest lower confidence.
+- Add `looks_like_structured_binary`, a recognizer shared by carving and
+  scoring, so compressed and structured payloads (zlib, raw DEFLATE, Zstandard,
+  7-Zip, OLE/CFB, UTF-16) are never mistaken for noise. Transport decoders keep
+  the stricter `looks_meaningful_payload` for validating their own output.
+- Raw DEFLATE trial inflation now requires non-trivial, plausible output:
+  unlike zlib it has no header or checksum, and measured over random input a
+  bare success occurs about 0.5% of the time. Tightening it took the
+  false-accept rate to roughly 0.03%.
+- Detection precision, recall, and risk separation are unchanged, and the
+  host-embedded recovery rate rises from 22/26 to 23/26.
+
+Bound enforcement honesty:
+
+- Report `operation_timeout_unenforced` and `memory_bound_unenforced` as run
+  limitations where the host cannot enforce an advertised bound, instead of
+  degrading silently. Per-operation timeouts rely on SIGALRM, which is
+  POSIX-and-main-thread-only, so the desktop UI's analysis thread has none on
+  any platform.
+- Measure memory with `resource.getrusage` when psutil is absent, so the common
+  headless install keeps a real ceiling. `check_memory_usage` now returns
+  `None` rather than `0.0` when memory cannot be measured at all; `0.0`
+  silently satisfied every configured limit while still appearing enforced.
+
+Host-embedded corpus:
+
+- Derive a host-embedded variant of every decoder positive case and run it
+  through the engine, so decoder selection and carving are both measured.
+  Every previous calibration fixture is a whole-buffer case, which is why a
+  corpus reporting 1.0 precision and recall coexisted with a dropper that
+  produced no indicators.
+- Record the misses as a two-way contract: a new miss fails as a regression,
+  and a fixed miss fails until it is removed from the recorded list.
+- Recognize compressed and structured binary in the carving gate (zlib, raw
+  DEFLATE via bounded trial inflation, Zstandard, 7-Zip, OLE/CFB, and UTF-16
+  text), raising host-embedded recovery from 17/26 to 22/26. The gate stays
+  local to carving so transport decoders' output checks are unchanged.
+- Four misses remain recorded with reasons: two payloads below the minimum
+  carve run length, Brotli's headerless streams, and a decoder-selection
+  conflict where Base64 outranks Hex on identical input.
+
+Domain IOC precision:
+
+- Require domain indicators to end in a recognized TLD, validated against a
+  committed verbatim snapshot of IANA's root-zone list plus the RFC-reserved
+  names (`.example`, `.invalid`, `.local`, `.localhost`, `.onion`, `.test`).
+  The previous denylist could not scale: JavaScript member access
+  (`WScript.Shell`), COM ProgIDs (`ADODB.Stream`), and labels fused to
+  adjacent binary (`payload.binPK`, from a ZIP central directory) were all
+  reported as domains, and fed risk scoring, intelligence signal counts, and
+  cross-case infrastructure correlation.
+- Filter COM/scripting object ProgIDs by their *leading* label, since `.shell`,
+  `.stream`, `.run`, `.call`, and `.network` are genuinely delegated TLDs —
+  `wscript.shell` is dropped while an ordinary `acme.shell` is kept.
+- An unreadable snapshot fails open, so losing the data file can never silently
+  delete every domain indicator from a report.
+- Benign corpus risk scores drop (fabricated domains no longer inflate them)
+  and rule precision/recall are unchanged; metrics, goldens, and the proof
+  bundle are regenerated.
+
+Embedded-payload carving:
+
+- Add an `EmbeddedPayload` analyzer that carves encoded regions (base64,
+  base64url, hex) out of *host* files and emits each as a child artifact with
+  its byte offset recorded in provenance. Titan's decoders are whole-buffer
+  transforms, so a payload previously only decoded when the artifact *was* the
+  encoded blob; the ordinary shape of a real dropper — a base64 blob assigned
+  to a script variable — decoded to nothing and the chain stopped at the host.
+- Carving *composes*: it runs in addition to the format analyzer that claims
+  the node rather than consuming the single analyzer slot, so a script is
+  still script-analyzed while its embedded blob is carved out. Analyzers
+  declare this with the new `Analyzer.composes` property.
+- Candidates are only emitted when they clear a minimum run length, decode
+  cleanly, and produce output that looks like a real payload, so benign
+  alphabet runs and high-entropy noise are declined rather than reported.
+  Bounded by `max_carved_artifacts`, `max_carved_artifact_size`,
+  `max_carved_total_size`, `max_carve_scan_bytes`, and `min_carved_run_length`.
+- Provenance records `origin: "carve"`, the producing pass, and
+  `source_offset` for every carved artifact.
+
+IOC extraction correctness:
+
+- Extract indicators from each artifact's full retained content instead of its
+  2KB `content_preview` excerpt. Any URL, IP, domain, email, or hash past byte
+  2000 of a node was previously invisible to the IOC stage even though the
+  bytes were retained — a 10KB script with its C2 on the last line reported no
+  indicators at all.
+- Bound the new scan with `max_ioc_scan_bytes` (default 1MB per node) so the
+  wider window stays proportional to the node cap.
+
 Determinism and compatibility:
 
 - Verify golden reports, root/lineage commitments, and frozen compatibility

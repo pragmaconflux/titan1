@@ -15,7 +15,7 @@ import tempfile
 from typing import Any, Iterable
 import zipfile
 
-from .base import Analyzer
+from .base import ZIP_ERRORS, Analyzer, bounded_summary
 from ...decoders.advanced import (
     JavaScriptEscapeDecoder,
     JavaScriptEmulationDecoder,
@@ -65,6 +65,32 @@ class _Collector:
         self.names.add(candidate.lower())
         self.items.append((candidate, content))
         self.total += len(content)
+        return True
+
+    def add_summary(self, name: str, summary: dict[str, Any]) -> bool:
+        """Insert the analyzer's own summary, counted against ``max_total``.
+
+        Summaries used to be spliced straight into ``items``, so they were
+        bounded by ``max_item`` but never counted, and an analyzer's real
+        ceiling was ``max_total + max_item`` rather than the ``max_total`` it
+        appears to declare.
+
+        The summary takes priority over extracted content: it records what was
+        found *and* what was dropped, so an analyst left with artifacts and no
+        summary has lost the context needed to read them. Trailing content is
+        evicted to make room, which only bites when the budget is genuinely
+        too small for both.
+        """
+        encoded = bounded_summary(summary, min(self.max_item, self.max_total))
+        if encoded is None:
+            return False
+        while self.items and self.total + len(encoded) > self.max_total:
+            _evicted_name, evicted = self.items.pop()
+            self.total -= len(evicted)
+        if self.total + len(encoded) > self.max_total:
+            return False
+        self.items.insert(0, (name, encoded))
+        self.total += len(encoded)
         return True
 
 
@@ -157,10 +183,7 @@ class EmailAnalyzer(Analyzer):
                 normalized = payload.decode("utf-8", errors="replace").encode("utf-8")
             collector.add(f"email_body_{body_index}.txt", normalized)
 
-        encoded_summary = json.dumps(summary, indent=2, sort_keys=True).encode("utf-8")
-        collector.items.insert(
-            0, ("email_summary.json", encoded_summary[: self.max_item])
-        )
+        collector.add_summary("email_summary.json", summary)
         return collector.items[: self.max_artifacts]
 
 
@@ -212,7 +235,7 @@ class OfficeAnalyzer(Analyzer):
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 names = archive.namelist()[:4096]
-        except (OSError, zipfile.BadZipFile):
+        except ZIP_ERRORS:
             return False
         return "[Content_Types].xml" in names and any(
             name.startswith(self._OFFICE_PREFIXES) for name in names
@@ -287,7 +310,7 @@ class OfficeAnalyzer(Analyzer):
                         continue
                     try:
                         content = archive.read(info)
-                    except (OSError, RuntimeError, zipfile.BadZipFile):
+                    except ZIP_ERRORS:
                         continue
                     if lowered.endswith("vbaproject.bin"):
                         summary["macro_present"] = True
@@ -345,7 +368,7 @@ class OfficeAnalyzer(Analyzer):
                             collector.add(
                                 "office_document_text.txt", text.encode("utf-8")
                             )
-        except (OSError, zipfile.BadZipFile):
+        except ZIP_ERRORS:
             return []
 
         summary["external_relationships"] = sorted(
@@ -358,8 +381,7 @@ class OfficeAnalyzer(Analyzer):
         summary["xlm_high_risk_functions"] = sorted(xlm_functions)
         if xlm_lines:
             collector.add("office_xlm_macros.txt", "\n".join(xlm_lines).encode("utf-8"))
-        encoded = json.dumps(summary, indent=2, sort_keys=True).encode("utf-8")
-        collector.items.insert(0, ("office_summary.json", encoded[: self.max_item]))
+        collector.add_summary("office_summary.json", summary)
         return collector.items[: self.max_artifacts]
 
 
@@ -741,8 +763,7 @@ class RtfAnalyzer(Analyzer):
             },
             "execution_performed": False,
         }
-        encoded = json.dumps(summary, indent=2, sort_keys=True).encode("utf-8")
-        collector.items.insert(0, ("rtf_summary.json", encoded[: self.max_item]))
+        collector.add_summary("rtf_summary.json", summary)
         return collector.items[: self.max_artifacts]
 
 
@@ -1022,8 +1043,7 @@ class MsiAnalyzer(Analyzer):
             "string_count": len(strings),
             "table_names": table_names,
         }
-        encoded = json.dumps(summary, indent=2, sort_keys=True).encode("utf-8")
-        collector.items.insert(0, ("msi_summary.json", encoded[: self.max_item]))
+        collector.add_summary("msi_summary.json", summary)
         return collector.items[: self.max_artifacts]
 
 
@@ -1157,8 +1177,7 @@ class OneNoteAnalyzer(Analyzer):
             "input_truncated": len(data) > len(scanned),
             "string_count": len(bounded_strings),
         }
-        encoded = json.dumps(summary, indent=2, sort_keys=True).encode("utf-8")
-        collector.items.insert(0, ("onenote_summary.json", encoded[: self.max_item]))
+        collector.add_summary("onenote_summary.json", summary)
         return collector.items[: self.max_artifacts]
 
 

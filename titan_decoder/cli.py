@@ -47,6 +47,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Recursively analyze a file or directory without executing samples",
     )
     parser.add_argument(
+        "--supervised",
+        action="store_true",
+        help=(
+            "Run core analysis of --file in a resource-limited worker process "
+            "with OS-enforced timeout and memory limits"
+        ),
+    )
+    parser.add_argument(
+        "--deep-scan-supervised",
+        action="store_true",
+        help="Run offline deep-scan parsing and static checks in a resource-limited worker",
+    )
+    parser.add_argument(
         "--deep-scan-pattern",
         default="*",
         help="Glob pattern for recursive deep scanning (default: *)",
@@ -472,6 +485,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--fail-on-risk-level",
+        type=str.upper,
         choices=["MEDIUM", "HIGH", "CRITICAL"],
         help="Exit non-zero if risk_assessment risk_level is at/above this level",
     )
@@ -754,6 +768,10 @@ def apply_runtime_config(args, config) -> None:
         from .core.secure_logging import setup_secure_logging
 
         level = "DEBUG" if args.verbose else config.get("log_level", "INFO")
+        if args.quiet and not args.verbose and level in ("DEBUG", "INFO"):
+            # --quiet promises no non-error status output; per-node INFO
+            # logs are exactly that, and they swamped stderr on every run.
+            level = "WARNING"
         setup_secure_logging(
             level,
             enable_redaction=args.enable_redaction,
@@ -825,107 +843,14 @@ def parse_evidence_stage(args):
         return None
 
 
-def run_analysis_stage(args, config, data):
-    """Initialize the engine and run analysis (with optional profiling and the
-    offline network guard). Returns ``(report, engine)``."""
-    try:
-        engine = TitanEngine(config)
-    except Exception as e:
-        print(f"Error: Failed to initialize engine: {e}")
-        sys.exit(1)
+def _record_run_mode_meta(args, report) -> None:
+    """Record run-mode metadata for auditability.
 
-    if args.perf_profile:
-        from .core.profiling import PerformanceProfiler
-
-        profiler = PerformanceProfiler()
-
-        if args.offline:
-            with block_network():
-                with profiler.profile(enable_cprofile=True) as metrics:
-                    report = engine.run_analysis(data)
-                    report.setdefault("meta", {})
-                    report["meta"]["network_blocked"] = is_network_blocked()
-        else:
-            with profiler.profile(enable_cprofile=True) as metrics:
-                report = engine.run_analysis(data)
-
-        # Populate throughput metrics (execution_time is only final once the
-        # profiling context has exited).
-        metrics.operation_count = int(report.get("node_count") or 0)
-        if metrics.execution_time > 0:
-            metrics.throughput = metrics.operation_count / metrics.execution_time
-
-        # Print profiling results
-        print("\n" + "=" * 80)
-        print("PERFORMANCE PROFILE RESULTS")
-        print("=" * 80)
-        mem_note = "" if profiler.process is not None else "  (psutil not installed)"
-        print(f"Execution Time:    {metrics.execution_time:.4f} seconds")
-        print(f"Memory Peak:       {metrics.memory_peak:.2f} MB{mem_note}")
-        print(f"Memory Average:    {metrics.memory_average:.2f} MB{mem_note}")
-        print(f"CPU Usage:         {metrics.cpu_percent:.2f}%{mem_note}")
-        print(f"Nodes Processed:   {metrics.operation_count}")
-        print(f"Throughput:        {metrics.throughput:.2f} nodes/sec")
-        print(f"Function Calls:    {metrics.function_calls}")
-
-        if metrics.top_functions:
-            print("\nTop 10 Slowest Functions:")
-            for i, (func, time_taken) in enumerate(
-                sorted(metrics.top_functions.items(), key=lambda x: x[1], reverse=True)[
-                    :10
-                ],
-                1,
-            ):
-                print(f"  {i:2d}. {func:<50} {time_taken:.4f}s")
-
-        print("=" * 80 + "\n")
-
-        if args.profile_out:
-            # Save profile data
-            profile_data = {
-                "execution_time": metrics.execution_time,
-                "memory_peak": metrics.memory_peak,
-                "memory_average": metrics.memory_average,
-                "cpu_percent": metrics.cpu_percent,
-                "operation_count": metrics.operation_count,
-                "throughput": metrics.throughput,
-                "function_calls": metrics.function_calls,
-                "top_functions": metrics.top_functions,
-            }
-            args.profile_out.write_text(json.dumps(profile_data, indent=2))
-            print(f"Profile saved to {args.profile_out}")
-    else:
-        if args.progress and not args.quiet:
-            print("Starting analysis...", file=sys.stderr)
-        try:
-            if args.offline:
-                with block_network():
-                    report = engine.run_analysis(data)
-                    report.setdefault("meta", {})
-                    report["meta"]["network_blocked"] = is_network_blocked()
-            else:
-                report = engine.run_analysis(data)
-        except KeyboardInterrupt:
-            print("\nAnalysis interrupted by user")
-            sys.exit(130)
-        except MemoryError:
-            print("Error: Out of memory during analysis")
-            print("Try reducing max_node_count or max_recursion_depth in config")
-            sys.exit(1)
-        except Exception as e:
-            print(f"Error: Analysis failed: {e}")
-            import traceback
-
-            if args.verbose:
-                traceback.print_exc()
-            sys.exit(1)
-        if args.progress and not args.quiet:
-            print(
-                f"Analysis complete: {report['node_count']} nodes generated",
-                file=sys.stderr,
-            )
-
-    # Record run mode metadata for auditability.
+    Shared by the in-process and supervised paths. Keeping one definition
+    matters because these fields say how the run was performed, and a
+    supervised report that silently omitted them would be less auditable than
+    the mode it replaces.
+    """
     report.setdefault("meta", {})
     report["meta"]["offline"] = bool(args.offline)
     report["meta"]["enrichment_requested"] = bool(args.enable_enrichment)
@@ -933,6 +858,175 @@ def run_analysis_stage(args, config, data):
     if args.seed is not None:
         report["meta"]["seed"] = int(args.seed)
 
+
+def run_supervised_analysis_stage(args, config, data):
+    """Run core analysis in a bounded worker process. Returns ``(report, None)``.
+
+    The engine is deliberately not returned: it never existed in this process.
+    Everything that needs the raw artifact bytes -- assurance static checks and
+    YARA scanning -- runs inside the worker, because node payloads are excluded
+    from the serialized report and cannot be recovered afterwards.
+
+    Termination is never a clean result. A worker that times out, exceeds its
+    memory limit, or dies exits the run with an ``indeterminate`` status rather
+    than a report that happens to contain no findings.
+    """
+    from .core.supervised_analysis import AnalysisTerminated, analyze_supervised
+
+    _resolve_yara_sources(args, config)
+    bounds = {
+        "timeout_seconds": float(config.get("analysis_timeout_seconds", 300)),
+        "max_input_bytes": int(config.get("max_data_size", 50 * 1024 * 1024)),
+        "max_output_bytes": int(
+            config.get("supervised_max_output_bytes", 16 * 1024 * 1024)
+        ),
+        "max_memory_mb": int(config.get("max_memory_mb", 1024)),
+    }
+    try:
+        report = analyze_supervised(
+            data,
+            config=config,
+            timeout=bounds["timeout_seconds"],
+            max_input_bytes=bounds["max_input_bytes"],
+            max_output_bytes=bounds["max_output_bytes"],
+            max_memory_mb=bounds["max_memory_mb"],
+            static_checks=True,
+            yara_scan=bool(config.get("enable_yara", False)),
+        )
+    except AnalysisTerminated as exc:
+        print(
+            json.dumps({"status": "indeterminate", "reason": exc.reason}),
+            file=sys.stderr,
+        )
+        print(
+            f"Error: supervised analysis did not complete ({exc.reason}); "
+            "no verdict is available for this input"
+        )
+        sys.exit(2)
+    except ValueError as exc:
+        print(f"Error: {exc}")
+        sys.exit(1)
+
+    report.setdefault("meta", {})
+    # Record what was actually enforced rather than a bare flag. The engine
+    # reports bounds it *cannot* enforce in-process; this is the other half of
+    # that contract, naming the ones the OS held for this run.
+    report["meta"]["supervised"] = {
+        "enforced_by": "os_process_limits",
+        **bounds,
+    }
+    if args.offline:
+        report["meta"]["network_blocked"] = True
+    _record_run_mode_meta(args, report)
+    return report, None
+
+
+def _report_profile(args, profiler, metrics, report) -> None:
+    """Print --perf-profile results to stderr and save them if asked."""
+    # execution_time is only final once the profiling context has exited.
+    metrics.operation_count = int(report.get("node_count") or 0)
+    if metrics.execution_time > 0:
+        metrics.throughput = metrics.operation_count / metrics.execution_time
+
+    err = sys.stderr
+    mem_note = "" if profiler.process is not None else "  (psutil not installed)"
+    print("\n" + "=" * 80, file=err)
+    print("PERFORMANCE PROFILE RESULTS", file=err)
+    print("=" * 80, file=err)
+    print(f"Execution Time:    {metrics.execution_time:.4f} seconds", file=err)
+    print(f"Memory Peak:       {metrics.memory_peak:.2f} MB{mem_note}", file=err)
+    print(f"Memory Average:    {metrics.memory_average:.2f} MB{mem_note}", file=err)
+    print(f"CPU Usage:         {metrics.cpu_percent:.2f}%{mem_note}", file=err)
+    print(f"Nodes Processed:   {metrics.operation_count}", file=err)
+    print(f"Throughput:        {metrics.throughput:.2f} nodes/sec", file=err)
+    print(f"Function Calls:    {metrics.function_calls}", file=err)
+    if metrics.top_functions:
+        print("\nTop 10 Slowest Functions (cumulative):", file=err)
+        ranked = sorted(metrics.top_functions.items(), key=lambda x: x[1], reverse=True)
+        for i, (func, time_taken) in enumerate(ranked[:10], 1):
+            print(f"  {i:2d}. {func:<50} {time_taken:.4f}s", file=err)
+    print("=" * 80 + "\n", file=err)
+
+    if args.profile_out:
+        profile_data = {
+            "execution_time": metrics.execution_time,
+            "memory_peak": metrics.memory_peak,
+            "memory_average": metrics.memory_average,
+            "cpu_percent": metrics.cpu_percent,
+            "operation_count": metrics.operation_count,
+            "throughput": metrics.throughput,
+            "function_calls": metrics.function_calls,
+            "top_functions": metrics.top_functions,
+        }
+        args.profile_out.write_text(json.dumps(profile_data, indent=2))
+        print(f"Profile saved to {args.profile_out}", file=err)
+
+
+def run_analysis_stage(args, config, data):
+    """Initialize the engine and run analysis (with optional profiling and the
+    offline network guard). Returns ``(report, engine)``."""
+    if getattr(args, "supervised", False):
+        return run_supervised_analysis_stage(args, config, data)
+
+    try:
+        engine = TitanEngine(config)
+    except Exception as e:
+        print(f"Error: Failed to initialize engine: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    # Diagnostics go to stderr: stdout may be carrying the JSON report
+    # (--stdout json), and any human text there makes it unparseable.
+    profiler = None
+    metrics = None
+    if args.perf_profile:
+        from .core.profiling import PerformanceProfiler
+
+        profiler = PerformanceProfiler()
+    elif args.progress and not args.quiet:
+        print("Starting analysis...", file=sys.stderr)
+
+    def _analyze():
+        if args.offline:
+            with block_network():
+                result = engine.run_analysis(data)
+                result.setdefault("meta", {})
+                result["meta"]["network_blocked"] = is_network_blocked()
+                return result
+        return engine.run_analysis(data)
+
+    try:
+        if profiler is not None:
+            with profiler.profile(enable_cprofile=True) as metrics:
+                report = _analyze()
+        else:
+            report = _analyze()
+    except KeyboardInterrupt:
+        print("\nAnalysis interrupted by user", file=sys.stderr)
+        sys.exit(130)
+    except MemoryError:
+        print("Error: Out of memory during analysis", file=sys.stderr)
+        print(
+            "Try reducing max_node_count or max_recursion_depth in config",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    except Exception as e:
+        print(f"Error: Analysis failed: {e}", file=sys.stderr)
+        if args.verbose:
+            import traceback
+
+            traceback.print_exc()
+        sys.exit(1)
+
+    if profiler is not None and metrics is not None:
+        _report_profile(args, profiler, metrics, report)
+    elif args.progress and not args.quiet:
+        print(
+            f"Analysis complete: {report['node_count']} nodes generated",
+            file=sys.stderr,
+        )
+
+    _record_run_mode_meta(args, report)
     return report, engine
 
 
@@ -1074,6 +1168,29 @@ def run_config_extractors_stage(args, config, report, engine) -> None:
         report["config_extractions"] = results
 
 
+def _resolve_yara_sources(args, config) -> None:
+    """Merge ``--yara-rules`` into the configured file/directory lists.
+
+    Split out so the supervised path can resolve sources *before* the config
+    is snapshotted into the worker: the scan runs there, and a worker given
+    the unresolved config would compile no rules and report a clean scan.
+    """
+    cli_sources = list(getattr(args, "yara_rules", None) or [])
+    if not cli_sources:
+        return
+    files = list(config.get("yara_rules_files", []) or [])
+    dirs = list(config.get("yara_rules_dirs", []) or [])
+    for source in cli_sources:
+        source = Path(source)
+        if source.is_dir():
+            dirs.append(str(source))
+        else:
+            files.append(str(source))
+    config.set("yara_rules_files", files)
+    config.set("yara_rules_dirs", dirs)
+    config.set("enable_yara", True)
+
+
 def _run_yara_stage(args, config, report, detections, engine):
     """Scan every artifact-graph node with configured YARA rules.
 
@@ -1086,25 +1203,39 @@ def _run_yara_stage(args, config, report, detections, engine):
     """
     from .core.yara_scanner import YaraScanner, yara_matches_to_detections
 
-    cli_sources = list(getattr(args, "yara_rules", None) or [])
-    if cli_sources:
-        files = list(config.get("yara_rules_files", []) or [])
-        dirs = list(config.get("yara_rules_dirs", []) or [])
-        for source in cli_sources:
-            source = Path(source)
-            if source.is_dir():
-                dirs.append(str(source))
-            else:
-                files.append(str(source))
-        config.set("yara_rules_files", files)
-        config.set("yara_rules_dirs", dirs)
-        config.set("enable_yara", True)
+    _resolve_yara_sources(args, config)
     if not config.get("enable_yara", False):
         return None
 
+    existing = report.get("yara")
+    if isinstance(existing, dict) and existing.get("state"):
+        # A supervised worker already scanned the artifacts, where the raw
+        # payloads live. Re-scanning here would find nothing and overwrite a
+        # real result with an empty one.
+        detections.extend(yara_matches_to_detections(existing))
+        return existing.get("matches") or None
+
+    if engine is None:
+        # No in-process engine means no artifact payloads. Scanning an empty
+        # list would record a *completed* scan with no matches, which reads
+        # exactly like "scanned everything, found nothing" -- a clean verdict
+        # nobody produced. Say the scan did not run instead.
+        result = {
+            "state": "unavailable",
+            "reason": "no artifact payloads available in this execution mode",
+            "matches": [],
+        }
+        report["yara"] = result
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "YARA scanning was requested but no artifact payloads were available; "
+            "the report records the scan as unavailable, not clean"
+        )
+        return None
+
     scanner = YaraScanner(config._config)
-    payloads = engine.artifact_payloads() if engine is not None else []
-    result = scanner.scan(payloads)
+    result = scanner.scan(engine.artifact_payloads())
     report["yara"] = result
     detections.extend(yara_matches_to_detections(result))
     if result.get("state") != "completed":
@@ -1767,6 +1898,7 @@ def run_deep_scan(args, config) -> int:
             config,
             progress_callback=progress,
             offline=bool(args.offline),
+            supervised=bool(getattr(args, "deep_scan_supervised", False)),
         ).scan(
             args.deep_scan,
             pattern=args.deep_scan_pattern,
@@ -1786,6 +1918,12 @@ def run_deep_scan(args, config) -> int:
         args.deep_scan_out.write_text(encoded + "\n", encoding="utf-8")
     if args.stdout == "json":
         print(encoded)
+    if getattr(args, "deep_scan_supervised", False) and (
+        summary.get("error_count")
+        or summary.get("cancelled")
+        or summary.get("candidate_limit_reached")
+    ):
+        return 1
     return 0 if summary.get("analyzed_count", 0) else 1
 
 
@@ -1799,6 +1937,14 @@ def main():
     evidence-before-analysis ordering — testable at the stage level.
     """
     args = build_parser().parse_args()
+    if args.deep_scan_supervised and not args.deep_scan:
+        build_parser().error("--deep-scan-supervised requires --deep-scan")
+    if args.supervised and not args.file:
+        # --deep-scan has its own supervised flag; silently ignoring this one
+        # would leave the user believing a bounded worker ran when none did.
+        build_parser().error(
+            "--supervised requires --file (use --deep-scan-supervised with --deep-scan)"
+        )
 
     # Interactive UI: hand off to the menu-driven front end and exit. Kept as an
     # early branch so none of the analysis-oriented argument validation runs.
