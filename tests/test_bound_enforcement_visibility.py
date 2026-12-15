@@ -12,6 +12,8 @@ bound cannot be enforced, the run records it as a limitation.
 """
 
 import builtins
+import importlib.util
+import sys
 import threading
 
 import pytest
@@ -36,6 +38,9 @@ def no_memory_backend(monkeypatch):
 
 def test_memory_usage_is_measurable_on_this_host():
     usage = ResourceManager({}).check_memory_usage()
+    if sys.platform == "win32" and importlib.util.find_spec("psutil") is None:
+        assert usage is None
+        return
     assert usage is not None and usage > 0
 
 
@@ -51,6 +56,9 @@ def test_stdlib_fallback_measures_memory_without_psutil(monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", no_psutil)
     usage = ResourceManager({}).check_memory_usage()
+    if sys.platform == "win32":
+        assert usage is None
+        return
     assert usage is not None and usage > 0
 
 
@@ -68,12 +76,21 @@ def test_unmeasurable_memory_does_not_abort_analysis(no_memory_backend):
 
 
 def test_unenforceable_memory_bound_is_reported(no_memory_backend):
+    from titan_decoder.core.assurance import AssuranceEngine
+
     report = TitanEngine(Config()).run_analysis(b"calibration payload")
     assert "memory_bound_unenforced" in report["analysis_outcome"]["limitations"]
+    assert report["analysis_outcome"]["complete"]
+    assert (
+        AssuranceEngine()._decoding_control(report["analysis_outcome"])["state"]
+        == "unavailable"
+    )
 
 
 def test_timeout_enforcement_is_available_on_the_main_thread():
-    assert ResourceManager({}).timeout_enforcement_available() is True
+    assert ResourceManager({}).timeout_enforcement_available() == (
+        sys.platform != "win32"
+    )
 
 
 def test_worker_thread_reports_unenforceable_operation_timeout():
@@ -91,8 +108,9 @@ def test_worker_thread_reports_unenforceable_operation_timeout():
     assert "operation_timeout_unenforced" in captured["limitations"]
 
 
-def test_main_thread_run_does_not_claim_unenforced_timeout():
+def test_main_thread_reports_host_capabilities():
     report = TitanEngine(Config()).run_analysis(b"calibration payload")
     assert (
-        "operation_timeout_unenforced" not in report["analysis_outcome"]["limitations"]
-    )
+        "operation_timeout_unenforced" in report["analysis_outcome"]["limitations"]
+    ) == (sys.platform == "win32")
+    assert report["analysis_outcome"]["status"] != "limited"

@@ -12,8 +12,12 @@ package stops type-checking.
 
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ImportError:  # Python 3.10
+    import tomli as tomllib
 
 import pytest
 
@@ -72,5 +76,4 @@ def test_package_type_checks_clean():
         capture_output=True,
         text=True,
     )
-    errors = [line for line in result.stdout.splitlines() if ": error:" in line]
-    assert not errors, "\n".join(errors)
+    assert result.returncode == 0, result.stdout + result.stderr

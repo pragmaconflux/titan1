@@ -1066,7 +1066,12 @@ class TitanEngine:
 
         limitations = sorted(self._analysis_limitations)
 
-        if limitations:
+        # Missing host controls are warnings. Only an actual interruption
+        # means analysis stopped at a configured limit.
+        if self._analysis_limitations - {
+            "memory_bound_unenforced",
+            "operation_timeout_unenforced",
+        }:
             status = "limited"
             summary = (
                 "Analysis stopped at a configured safety limit; the payload may be "

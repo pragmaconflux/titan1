@@ -116,6 +116,8 @@ class ResourceManager:
             logger.warning(f"Could not check memory usage: {e}")
             return None
 
+        if sys.platform == "win32":
+            return None
         try:
             import resource
         except ImportError:
