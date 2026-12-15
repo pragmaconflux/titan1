@@ -104,7 +104,11 @@ def test_deterministic_answer_with_unicode_indicator_validates():
 
 # ---------------------------------------------------------------------- CLI
 def _cli(*args, tmp_path):
-    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    import os
+
+    env = {"HOME": str(tmp_path), "PATH": os.defpath}
+    if sys.platform == "win32":
+        env.update(USERPROFILE=str(tmp_path), SYSTEMROOT=os.environ["SYSTEMROOT"])
     return subprocess.run(
         [sys.executable, "-m", "titan_decoder.cli", *args],
         cwd=ROOT,
