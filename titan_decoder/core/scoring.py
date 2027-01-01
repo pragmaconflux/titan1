@@ -309,6 +309,8 @@ class PruningEngine:
         current_node_count: int,
         data_size: int,
         content_type: str,
+        *,
+        nodes_at_depth: int | None = None,
     ) -> str | None:
         """Unscored extractions still have structural limits, never an invented score."""
         if depth > self.max_depth:
@@ -317,9 +319,10 @@ class PruningEngine:
             return "node_limit"
         if data_size > self.config.get("max_data_size", 50 * 1024 * 1024):
             return "size_limit"
-        if self.policies[
-            "enable_depth_based_limits"
-        ] and current_node_count >= self.depth_limits.get(depth, 3):
+        used = current_node_count if nodes_at_depth is None else nodes_at_depth
+        if self.policies["enable_depth_based_limits"] and used >= self.depth_limits.get(
+            depth, 3
+        ):
             return "depth_budget"
         if node_score is not None:
             if node_score < self.min_score_threshold:

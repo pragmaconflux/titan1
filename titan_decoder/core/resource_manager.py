@@ -31,12 +31,9 @@ class ResourceManager:
     def timeout_context(self, seconds: int, operation_name: str = "operation"):
         """Context manager for enforcing timeouts on operations.
 
-        SIGALRM-based timeouts only work on POSIX and only from the main
-        thread. Elsewhere (Windows, worker threads) ``signal.signal`` raises,
-        and since the engine swallows per-decoder exceptions that would
-        silently disable every decoder/analyzer — so fall back to running the
-        operation unguarded instead. The run-level wall-clock deadline and
-        memory checks in the engine still bound the overall analysis.
+        Supervised Windows operations publish deadlines to the parent.
+        Direct calls use SIGALRM on the POSIX main thread. Other direct
+        callers get cooperative run-level checks and a report limitation.
         """
         if self.operation_deadline is not None and seconds > 0:
             # The supervising process can interrupt even a native parser
@@ -102,11 +99,8 @@ class ResourceManager:
     def timeout_enforcement_available(self) -> bool:
         """Whether per-operation timeouts can actually interrupt an operation.
 
-        SIGALRM is POSIX-only and main-thread-only, so this is False on
-        Windows and in every worker thread -- including the desktop UI's
-        analysis thread, which is the default entry point on all platforms.
-        The run-level wall-clock deadline still applies between operations,
-        but a parser that never returns cannot be interrupted.
+        The Windows supervisor watches shared operation deadlines. Without
+        that supervisor this requires SIGALRM on the main thread.
         """
         sigalrm = getattr(signal, "SIGALRM", None)
         alarm = getattr(signal, "alarm", None)

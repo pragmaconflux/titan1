@@ -59,12 +59,11 @@ def built_in_rule_ids(
 
 
 def evaluate(*, intelligent_pruning: bool = False) -> Dict:
-    cfg = Config.__new__(Config)
-    cfg._config = Config.DEFAULT_CONFIG.copy()
+    cfg = Config(load_user_config=False)
     cfg.set("intelligent_pruning", intelligent_pruning)
     cfg.set("max_recursion_depth", 8)
     cfg.set("max_node_count", 200)
-    engine = TitanEngine(cfg)
+    engine = TitanEngine(cfg, load_user_plugins=False)
     rules_engine = CorrelationRulesEngine()
     risk_engine = RiskScoringEngine()
     all_rules = built_in_rule_ids(rules_engine)

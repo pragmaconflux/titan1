@@ -12,14 +12,6 @@ from titan_decoder.core.scoring import ScoringEngine
 from tools.eval_detections import evaluate
 
 
-def test_cost_table_covers_every_builtin(tmp_path):
-    config = Config(tmp_path / "default.json")
-    config.set("decoders", dict.fromkeys(config.get("decoders"), True))
-    names = {decoder.name for decoder in TitanEngine(config).decoders}
-    assert {"Base32", "JavaScriptEmulation", "ASN.1"} <= names
-    assert names <= ScoringEngine.DECODER_COSTS.keys()
-
-
 def test_stable_cli_bytes_across_processes(tmp_path):
     sample = tmp_path / "sample"
     sample.write_bytes(base64.b64encode(b"https://one.test and https://two.test"))
@@ -120,3 +112,19 @@ def test_optional_pruning_preserves_labeled_detection_quality():
     full = evaluate()
     pruned = evaluate(intelligent_pruning=True)
     assert pruned["per_rule"] == full["per_rule"]
+
+
+def test_depth_budget_counts_only_expansions_at_this_depth(tmp_path):
+    config = Config(tmp_path / "defaults.json")
+    config.set("intelligent_pruning", True)
+    engine = TitanEngine(config)
+    policy = engine.pruning_engine
+    assert policy.prune_reason(None, 5, 12, 64, "Binary", nodes_at_depth=1) is None
+    assert (
+        policy.prune_reason(None, 5, 12, 64, "Binary", nodes_at_depth=3)
+        == "depth_budget"
+    )
+    assert (
+        policy.prune_reason(None, 4, 5, 2**21, "Binary", nodes_at_depth=1)
+        == "resource_budget"
+    )

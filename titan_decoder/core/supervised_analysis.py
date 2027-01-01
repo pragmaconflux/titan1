@@ -149,9 +149,8 @@ def _analyze(
     from .offline_guard import block_network
 
     # Snapshot configuration without reading a second user config in the worker.
-    config = Config.__new__(Config)
+    config = Config(load_user_config=False)
     config._config = settings
-    config.config_file = Path.home() / ".titan_decoder" / "config.json"
     with block_network("supervised offline analysis"):
         engine = TitanEngine(config, load_user_plugins=False)
         engine.resource_manager.operation_deadline = operation_deadline

@@ -44,11 +44,10 @@ For any input, within the configured limits, Titan guarantees:
 - **G1 (bounded output):** decompression/extraction output never exceeds the
   configured cap (`max_data_size`); a bomb is declined, not expanded.
 - **G2 (bounded node count):** the analysis tree never exceeds
-  `max_node_count`, **including the decoded-content path** that bypasses
-  score-based pruning.
-- **G3 (bounded time):** analysis terminates within the wall-clock deadline;
-  every decoder/analyzer terminates quickly per call; no structural parser
-  loops forever on a cyclic structure.
+  `max_node_count` under both default and optional pruning policies.
+- **G3 (bounded time):** the supervisor terminates a stalled worker at the
+  configured deadline. In-process analysis checks the deadline between nodes.
+  Structural parsers must terminate on cyclic data.
 - **G4 (never crashes analysis):** a decoder/analyzer never raises uncaught;
   failure is signaled by the `(data, False)` / empty-list contract.
 - **G5 (no unintended egress):** with `--offline` (or absent explicit
@@ -84,8 +83,8 @@ fails.
 ## Residual risk
 
 - Wall-clock bounds depend on the OS scheduler; a heavily oversubscribed host
-  can exceed the nominal deadline (the bound is enforced cooperatively at node
-  boundaries, plus per-decode SIGALRM where available).
+  can exceed the nominal deadline. In-process checks cannot interrupt a hung
+  component without SIGALRM. See [worker limits](SUPERVISED_ANALYSIS.md).
 - Detection quality is measured on a small synthetic corpus
   ([DETECTION_QUALITY.md](DETECTION_QUALITY.md)); field precision/recall will
   differ.

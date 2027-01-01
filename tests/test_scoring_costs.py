@@ -7,73 +7,21 @@ and "ZLIB" was missing, so three decoders were mis-costed.
 """
 
 from titan_decoder.core.scoring import ScoringEngine
-from titan_decoder.core.analyzers.base import (
-    ZipAnalyzer,
-    TarAnalyzer,
-    PEAnalyzer,
-    ELFAnalyzer,
-)
-from titan_decoder.decoders.base import (
-    Base64Decoder,
-    RecursiveBase64Decoder,
-    Base64UrlDecoder,
-    PemArmorDecoder,
-    GzipDecoder,
-    Bz2Decoder,
-    LzmaDecoder,
-    ZlibDecoder,
-    HexDecoder,
-    Rot13Decoder,
-    XorDecoder,
-    PDFDecoder,
-    OLEDecoder,
-    UUDecoder,
-    ASN1Decoder,
-    QuotedPrintableDecoder,
-    Base32Decoder,
-    URLDecoder,
-    HTMLEntityDecoder,
-    UnicodeEscapeDecoder,
-    Utf16Decoder,
-)
-
-ALL_NAMES = (
-    {
-        d().name
-        for d in (
-            Base64Decoder,
-            RecursiveBase64Decoder,
-            Base64UrlDecoder,
-            PemArmorDecoder,
-            GzipDecoder,
-            Bz2Decoder,
-            LzmaDecoder,
-            ZlibDecoder,
-            HexDecoder,
-            Rot13Decoder,
-            XorDecoder,
-            PDFDecoder,
-            OLEDecoder,
-            Utf16Decoder,
-        )
-    }
-    | {
-        UUDecoder().name,
-        ASN1Decoder().name,
-        QuotedPrintableDecoder().name,
-        Base32Decoder().name,
-        URLDecoder().name,
-        HTMLEntityDecoder().name,
-        UnicodeEscapeDecoder().name,
-    }
-    | {ZipAnalyzer().name, TarAnalyzer().name, PEAnalyzer().name, ELFAnalyzer().name}
-)
+from titan_decoder.config import Config
+from titan_decoder.core.engine import TitanEngine
 
 
-def test_no_orphan_cost_keys():
-    """Every DECODER_COSTS key must correspond to a real decoder/analyzer name."""
-    orphans = [k for k in ScoringEngine.DECODER_COSTS if k not in ALL_NAMES]
-    assert orphans == [], f"DECODER_COSTS keys with no matching .name: {orphans}"
+def test_no_orphan_cost_keys(tmp_path):
+    """Compare both directions against the actual registry, including opt-ins."""
+    config = Config(tmp_path / "defaults.json")
+    config.set("decoders", dict.fromkeys(config.get("decoders"), True))
+    engine = TitanEngine(config, load_user_plugins=False)
+    decoders = {item.name for item in engine.decoders}
+    names = decoders | {item.name for item in engine.analyzers}
+    costs = set(ScoringEngine.DECODER_COSTS)
+    assert {"Base32", "JavaScriptEmulation", "ASN.1"} <= decoders
+    assert costs <= names
+    assert decoders <= costs
 
 
 def test_previously_mismatched_names_are_present():

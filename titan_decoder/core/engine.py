@@ -459,6 +459,7 @@ class TitanEngine:
         # Running set of node content hashes for O(1) dedup (rebuilding a set
         # from all prior nodes on every call was O(n^2)).
         self._seen_hashes: set = set()
+        self._expanded_by_depth: dict[int, int] = {}
         self._node_cap_reached: bool = False
         self._analysis_limitations: set[str] = set()
         self._anomalies: list[dict[str, Any]] = []
@@ -567,6 +568,7 @@ class TitanEngine:
                 len(self.nodes) - 1,
                 len(data),
                 node.content_type,
+                nodes_at_depth=self._expanded_by_depth.get(depth, 0),
             )
             if reason:
                 node.pruned = True
@@ -604,6 +606,8 @@ class TitanEngine:
                 "decoders or analyzers."
             )
             return
+
+        self._expanded_by_depth[depth] = self._expanded_by_depth.get(depth, 0) + 1
 
         # Smart detection: Check if we should enable any off-by-default decoders
         detected_decoders = self.smart_detector.detect_format(data)
@@ -837,10 +841,9 @@ class TitanEngine:
     def _record_unenforceable_bounds(self) -> None:
         """Flag configured bounds this process cannot actually enforce.
 
-        Titan advertises per-operation timeouts and a memory ceiling. Both
-        depend on the host: SIGALRM is POSIX-and-main-thread-only, so the
-        desktop UI's analysis thread has no per-operation timeout on any
-        platform, and without psutil or ``resource`` there is no way to read
+        In-process timeouts depend on SIGALRM in the main thread. The
+        Windows supervisor monitors operations externally. Without a
+        supervisor, psutil or ``resource`` there is no way to read
         process memory. Silently degrading would let a report claim bounds
         nothing checked, so the limitation is recorded in the report instead.
         """
@@ -1195,6 +1198,7 @@ class TitanEngine:
 
         self.nodes = []
         self._seen_hashes = set()
+        self._expanded_by_depth.clear()
         self._node_cap_reached = False
         self._analysis_limitations = set()
         self._anomalies = []

@@ -23,12 +23,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Titan Decoder Engine - Advanced payload analysis tool"
     )
+    mode = parser.add_mutually_exclusive_group()
+    verbosity = parser.add_mutually_exclusive_group()
+    redaction = parser.add_mutually_exclusive_group()
     parser.add_argument(
         "--version",
         action="version",
         version=f"titan {TITAN_VERSION}",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--interactive",
         "-i",
         action="store_true",
@@ -44,14 +47,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Stop expanding low-quality or costly branches and report skipped nodes",
     )
-    parser.add_argument("--file", "-f", type=Path, help="Input file to analyze")
-    parser.add_argument(
+    mode.add_argument("--file", "-f", type=Path, help="Input file to analyze")
+    mode.add_argument(
         "--batch", type=Path, help="Directory containing files to analyze in batch mode"
     )
     parser.add_argument(
         "--batch-pattern", default="*", help="Glob pattern for batch mode (default: *)"
     )
-    parser.add_argument(
+    mode.add_argument(
         "--deep-scan",
         type=Path,
         help="Recursively analyze a file or directory without executing samples",
@@ -104,12 +107,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="copy",
         help="Copy to quarantine (default) or move after a verified vault copy",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--quarantine-list",
         action="store_true",
         help="List recoverable quarantine records as JSON and exit",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--quarantine-restore",
         metavar="RECORD_ID",
         help="Restore one quarantine record and exit",
@@ -124,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow an explicit quarantine restore to replace its destination",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--calibrate",
         type=Path,
         metavar="CORPUS_JSON",
@@ -152,7 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="json",
         help="Control stdout output when --out is not set (default: json)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--print-schema-version",
         action="store_true",
         help="Print the current report schema version as JSON and exit",
@@ -167,12 +170,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="List available/enabled analyzers as JSON and exit",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--list-rule-packs",
         action="store_true",
         help="List configured detection rule packs and exit",
     )
-    parser.add_argument(
+    verbosity.add_argument(
         "--verbose", "-v", action="store_true", help="Enable verbose logging"
     )
     parser.add_argument(
@@ -195,12 +198,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         help="Fail if the JSON report exceeds this size (guards huge outputs)",
     )
-    parser.add_argument(
+    verbosity.add_argument(
         "--quiet",
         action="store_true",
         help="Suppress non-error status output (keeps output clean)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--doctor",
         action="store_true",
         help="Run self-checks and print a JSON diagnostic report",
@@ -210,7 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Store the report in a local vault and index IOCs for later search",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--vault-search",
         type=str,
         help="Search the local vault for an exact IOC/indicator value and exit",
@@ -220,12 +223,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         help="Optional IOC type filter for --vault-search (e.g., urls, ipv4_public)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--vault-list-recent",
         type=int,
         help="List recent vault runs as JSON and exit",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--vault-prune-days",
         type=int,
         help="Delete vault entries older than N days and exit",
@@ -365,13 +368,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Additional plugin directory to load (repeatable)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--plugin-validate",
         action="append",
         type=Path,
         help="Validate a manifest plugin directory and exit (repeatable)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--plugin-list",
         action="store_true",
         help="List discovered plugins (including load errors) and exit",
@@ -399,7 +402,7 @@ def build_parser() -> argparse.ArgumentParser:
             "and the optional yara-python dependency. Can be repeated."
         ),
     )
-    parser.add_argument(
+    mode.add_argument(
         "--rules-validate",
         action="append",
         type=Path,
@@ -418,7 +421,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Write the cross-case correlation report (relationships) to a JSON file",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--correlation-search",
         action="append",
         metavar="[TYPE:]VALUE",
@@ -499,13 +502,13 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["MEDIUM", "HIGH", "CRITICAL"],
         help="Exit non-zero if risk_assessment risk_level is at/above this level",
     )
-    parser.add_argument(
+    redaction.add_argument(
         "--enable-redaction",
         action="store_true",
         default=True,
         help="Enable PII redaction in logs (default: enabled)",
     )
-    parser.add_argument(
+    redaction.add_argument(
         "--no-redaction",
         action="store_false",
         dest="enable_redaction",

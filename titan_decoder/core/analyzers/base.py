@@ -262,7 +262,8 @@ class ZipAnalyzer(Analyzer):
                     # this member, keep its siblings.
                     continue
             else:
-                self.anomalies = ("member_unreadable",)
+                if "member_unreadable" not in self.anomalies:
+                    self.anomalies += ("member_unreadable",)
         return extracted
 
     def _pre_scan_zip(self, zip_file: zipfile.ZipFile) -> List[zipfile.ZipInfo]:

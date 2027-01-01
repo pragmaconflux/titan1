@@ -192,7 +192,11 @@ class DeepScanner:
         return {
             "schema_version": "1.0",
             "started_target": str(target),
-            "finished_at": datetime.now(timezone.utc).isoformat(),
+            **(
+                {}
+                if self.config.get("deterministic_report", False)
+                else {"finished_at": datetime.now(timezone.utc).isoformat()}
+            ),
             "offline": self.offline,
             "cancelled": self.cancel_event.is_set(),
             "discovered_count": len(discovered),

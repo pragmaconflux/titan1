@@ -453,17 +453,35 @@ Each entry in `nodes` includes:
 
 ### What “pruned” means (important)
 
-If `pruned: true`, Titan is telling you it intentionally stopped exploring that branch to stay safe/fast.
+By default Titan continues through accepted decodes and extracted members
+within the configured depth, node and size limits. It still selects the
+best scoring decoder and deduplicates content. A terminal node may carry
+`pruned: true` when no candidate cleared the threshold or the node was a duplicate.
 
-Common reasons:
+`--intelligent-pruning` (config key `intelligent_pruning`) also limits further
+expansion by quality, resource cost and depth. Each skipped node retains its
+hash, parent, preview and provenance, with `analysis_state` set to `pruned`.
+Read `termination_reason` for the rule and use `--trace` for the candidate score.
+Extracted archive members have no individual decoder score, so only structural
+and resource rules apply. The outcome lists `policy_pruning` and marks the run
+incomplete. For full coverage of those branches, disable the option and rerun.
 
-- too deep (hit `max_recursion_depth`)
-- too many nodes (hit `max_node_count`)
-- too large (hit `max_data_size`)
-- low-quality decode attempts (low `decode_score`)
-- duplicate content (hash deduplication)
+Check the report's `anomalies` list for parser failures. Each entry includes a
+node ID, analyzer name and reason. A damaged member can leave other extracted
+artifacts usable. Nested archive labels include a stable path hash before the
+sanitized basename, keeping same-named members distinct without exposing paths.
 
-If you think pruning hid something important, re-run with `--profile full`, or raise `--max-depth` / `--max-artifacts`.
+### Reproducible reports
+
+`--deterministic-report` (config key `deterministic_report`) sorts CLI JSON
+keys, derives a UUID from the input SHA-256 and omits wall-clock and trace
+timings. Identical bytes share an ID even when analyzed under different
+settings. Keep separate output paths for different profiles, particularly
+when storing reports in a vault keyed by analysis ID. Use normal mode for
+per-run chronology. Compare finished offline runs with identical software,
+configuration and inputs. External enrichment, attestations, evidence, plugins
+and separate export formats can supply changing data.
+
 
 ### How to “follow the trail” to the payload
 A practical workflow:

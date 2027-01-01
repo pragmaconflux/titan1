@@ -163,24 +163,31 @@ class RecursiveBase64Decoder(Decoder):
         self.max_output = max_output
         self.max_depth = max_depth
 
+    @staticmethod
+    def _candidate(data: bytes) -> bytes | None:
+        # Validate alphabet and padding without first decoding an entire layer.
+        compact = b"".join(data.split())
+        if len(compact) < 16 or len(compact) % 4:
+            return None
+        return compact if re.fullmatch(rb"[A-Za-z0-9+/]+={0,2}", compact) else None
+
     def can_decode(self, data: bytes) -> bool:
-        return looks_like_base64(data)
+        return self._candidate(data) is not None
 
     def decode(self, data: bytes) -> Tuple[bytes, bool]:
         depth = 0
         current = data
-        while depth < self.max_depth and looks_like_base64(current):
-            try:
-                # Reject oversized intermediate layers as well as the final one.
-                if (
-                    len(b"".join(current.split()).rstrip(b"=")) * 6 // 8
-                    > self.max_output
-                ):
-                    return data, False
-                current = base64.b64decode(current)
-                depth += 1
-            except Exception:
+        while depth < self.max_depth:
+            candidate = self._candidate(current)
+            if candidate is None:
                 break
+            if len(candidate.rstrip(b"=")) * 6 // 8 > self.max_output:
+                return data, False
+            try:
+                current = base64.b64decode(candidate, validate=True)
+            except binascii.Error:
+                break
+            depth += 1
         return current, depth > 0
 
     @property

@@ -40,6 +40,16 @@ flowchart LR
 - ranked `top_artifacts` retaining node identity, score, and reasons;
 - analyst recommendation.
 
+Confidence measures how many evidence families support the signals. Network
+URLs, domains and IPs count together. Entropy and depth count together as
+obfuscation. Rules, execution context and embedded structure each count once.
+Risk alignment adds no support because it reuses these observations. Zero
+through five families map to 0, 0.25, 0.50, 0.70, 0.85 and 0.95. Explicitly
+incomplete analyses halve that value. This heuristic does not estimate a
+probability of malware. Use the intelligence score for severity. Both risk
+and intelligence check the whole graph for entropy of at least 7.5 bits per
+byte and award the report-level entropy signal once.
+
 Version `1.0` guarantees:
 
 - required top-level fields remain present;

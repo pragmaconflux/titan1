@@ -29,6 +29,8 @@ import json
 import os
 import sys
 import time
+import statistics
+import tracemalloc
 import hashlib
 from typing import Dict
 
@@ -85,7 +87,7 @@ def _measure(data: bytes, runs: int = RUNS) -> Dict:
     node_count = 0
     best = float("inf")
     for _ in range(runs):
-        engine = TitanEngine(Config())
+        engine = TitanEngine(Config(load_user_config=False), load_user_plugins=False)
         start = time.perf_counter()
         report = engine.run_analysis(data)
         elapsed = time.perf_counter() - start
@@ -189,11 +191,63 @@ def check() -> int:
     return 0
 
 
+def measure_resources() -> dict:
+    """Time core throughput without tracing, then trace a separate pass."""
+    from tools.eval_detections import evaluate
+
+    corpus = _bench_corpus()
+    cfg = Config(load_user_config=False)
+    engine = TitanEngine(cfg, load_user_plugins=False)
+
+    def sweep() -> int:
+        return sum(engine.run_analysis(data)["node_count"] for data in corpus.values())
+
+    nodes = sweep()
+    durations = []
+    for _ in range(3):
+        start = time.perf_counter()
+        sweep()
+        durations.append(time.perf_counter() - start)
+    elapsed = statistics.median(durations)
+    tracemalloc.start()
+    try:
+        sweep()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    quality = evaluate()
+    rules = list(quality["per_rule"].values())
+    return {
+        "samples": len(corpus),
+        "nodes": nodes,
+        "bytes": sum(map(len, corpus.values())),
+        "median_seconds": round(elapsed, 6),
+        "samples_per_second": round(len(corpus) / elapsed, 2),
+        "nodes_per_second": round(nodes / elapsed, 2),
+        "peak_traced_python_bytes": peak,
+        "detection_samples": quality["corpus_size"],
+        "rules": len(rules),
+        "macro_precision": statistics.mean(rule["precision"] for rule in rules),
+        "macro_recall": statistics.mean(rule["recall"] for rule in rules),
+        "quality_gate": quality["quality_gate"]["passed"],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--regen", action="store_true", help="Record a new baseline")
-    parser.add_argument("--check", action="store_true", help="Check against baseline")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--metrics",
+        action="store_true",
+        help="Measure throughput, Python allocations and detection quality",
+    )
+    mode.add_argument("--regen", action="store_true", help="Record a new baseline")
+    mode.add_argument("--check", action="store_true", help="Check against baseline")
     args = parser.parse_args()
+    if args.metrics:
+        metrics = measure_resources()
+        print(json.dumps(metrics, indent=2))
+        return 0 if metrics["quality_gate"] else 1
     if args.regen:
         regen()
         return 0

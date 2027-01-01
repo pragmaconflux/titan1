@@ -114,3 +114,46 @@ def test_operation_deadline_interrupts_before_run_deadline():
             max_output_bytes=100,
             monitor_operations=True,
         )
+
+
+def test_windows_application_enforces_bounds_by_default(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+    from titan_decoder.config import Config
+
+    if sys.platform != "win32":
+        # This matrix also runs the spawned operation test on POSIX.
+        return
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    cfg = Config(load_user_config=False)
+    report = TitanEngine(cfg).run_application(b"hello")
+    assert report["meta"]["supervised"]["max_memory_mb"] == cfg.get("max_memory_mb")
+    assert (
+        "operation_timeout_unenforced" not in report["analysis_outcome"]["limitations"]
+    )
+    cfg.set("analysis_timeout_seconds", 0.001)
+    with pytest.raises(AnalysisTerminated, match="timeout"):
+        TitanEngine(cfg).run_application(b"hello")
+
+
+def test_bad_tar_and_optional_archive_are_visible():
+    from titan_decoder.core.analyzers.base import TarAnalyzer
+    from titan_decoder.core.analyzers.structured import OptionalArchiveAnalyzer
+
+    for analyzer, sample in [
+        (TarAnalyzer(), b"x" * 257 + b"ustar"),
+        (OptionalArchiveAnalyzer(), b"MSCFinvalid"),
+    ]:
+        assert analyzer.can_analyze(sample)
+        assert not analyzer.analyze(sample)
+        assert analyzer.anomalies
+
+
+def test_recursive_limit_checked_before_decoding(monkeypatch):
+    data = base64.b64encode(b"payload" * 5)
+    decoder = RecursiveBase64Decoder(max_output=4)
+    monkeypatch.setattr(
+        base64, "b64decode", lambda *a, **kw: pytest.fail("allocated too early")
+    )
+    assert decoder.can_decode(data)
+    assert decoder.decode(data) == (data, False)

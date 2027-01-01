@@ -297,11 +297,18 @@ class JavaScriptEmulationDecoder(Decoder):
             return None
         return None
 
+    _pending: tuple[bytes, bytes] | None = None
+
     def can_decode(self, data: bytes) -> bool:
-        return self._decode(data) is not None
+        self._pending = None
+        output = self._decode(data)
+        if output is not None:
+            self._pending = (data, output)
+        return output is not None
 
     def decode(self, data: bytes) -> tuple[bytes, bool]:
-        output = self._decode(data)
+        pending, self._pending = self._pending, None
+        output = pending[1] if pending and pending[0] is data else self._decode(data)
         return (
             (output, True) if output is not None and output != data else (data, False)
         )

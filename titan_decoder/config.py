@@ -183,11 +183,12 @@ class Config:
         "calibration_min_recall": 0.90,
     }
 
-    def __init__(self, config_file: Path = None):
+    def __init__(self, config_file: Path = None, *, load_user_config: bool = True):
         self.config_file = config_file or Path.home() / ".titan_decoder" / "config.json"
         # Deep-copy to avoid shared nested dict mutation across Config instances.
         self._config = copy.deepcopy(self.DEFAULT_CONFIG)
-        self.load()
+        if load_user_config:
+            self.load()
 
     @staticmethod
     def _deep_update(dst: dict, src: dict) -> dict:

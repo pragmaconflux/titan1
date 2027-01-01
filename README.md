@@ -178,6 +178,21 @@ titan cli \
 
 ## CLI workflow
 
+For repeatable offline JSON, use the same input, configuration, Titan version
+and installed components each time.
+
+```powershell
+titan cli --file sample.bin --offline --deterministic-report --trace --out report.json
+```
+
+Windows applications supervise built-in analysis by default. Look for
+`meta.supervised` to confirm which limits applied. External plugin runs and
+direct calls to `TitanEngine.run_analysis` use the in-process engine.
+[Worker limits and exceptions](docs/SUPERVISED_ANALYSIS.md) describes the
+boundary. Optional `--intelligent-pruning` can reduce work on large trees.
+[Reading pruned branches](docs/USAGE.md#what-pruned-means-important) explains
+where to find the reasons and when to rerun.
+
 The CLI is organized as explicit stages:
 
 1. Parse arguments and configuration.
@@ -311,6 +326,11 @@ Titan maintains multiple contracts:
 See [docs/REPORT_SCHEMA.md](docs/REPORT_SCHEMA.md).
 
 ## Testing and development
+
+Run `python tools/bench.py --metrics` to measure warm core throughput,
+peak traced Python allocations and detection quality on the bundled corpora.
+Run `python tools/bench.py --check` for the separate regression gate.
+CI requires at least 78% coverage across the supported Python matrix.
 
 ```bash
 pip install -e '.[dev,desktop-ui]'
