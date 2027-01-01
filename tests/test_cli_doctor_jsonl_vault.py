@@ -161,6 +161,10 @@ def test_cli_strict_mode_fails_on_invalid_report(tmp_path, monkeypatch, capsys):
         return {"meta": {}, "node_count": 0, "nodes": [], "iocs": {}}
 
     monkeypatch.setattr(cli.TitanEngine, "run_analysis", _bad_report)
+    monkeypatch.setattr(
+        "titan_decoder.core.supervised_analysis.analyze_supervised",
+        lambda data, **kwargs: _bad_report(None, data),
+    )
 
     monkeypatch.setattr(
         "sys.argv",

@@ -149,7 +149,7 @@ class IsolatedPluginClient:
                 command,
                 stdin=input_file,
                 stdout=output,
-                stderr=output,
+                stderr=subprocess.DEVNULL,
                 cwd=self.path,
                 env=_worker_environment(),
                 creationflags=creation_flags,

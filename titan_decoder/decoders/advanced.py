@@ -21,6 +21,9 @@ from ..utils.helpers import looks_meaningful_payload as _meaningful_output
 class Ascii85Decoder(Decoder):
     """Decode Adobe ASCII85/Base85 payloads with explicit framing."""
 
+    def __init__(self, max_output: int = DEFAULT_MAX_DECOMPRESSED_SIZE):
+        self.max_output = max_output
+
     _PREFIXES = (b"ascii85:", b"base85:")
 
     @property
@@ -49,6 +52,10 @@ class Ascii85Decoder(Decoder):
         if candidate is None:
             return data, False
         value, adobe = candidate
+        body = value[2:-2] if adobe else value
+        zeros = body.count(b"z")
+        if zeros * 4 + (len(body) - zeros) * 4 // 5 > self.max_output:
+            return data, False
         try:
             decoded = base64.a85decode(value, adobe=adobe, ignorechars=b" \t\r\n")
         except (ValueError, binascii.Error, OverflowError):
@@ -117,16 +124,19 @@ class PowerShellEncodedCommandDecoder(Decoder):
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             return None
-        match = self._PATTERN.search(text)
-        if match is None:
-            return None
-        encoded = match.group(1).encode("ascii")
-        try:
-            raw = base64.b64decode(encoded + b"=" * (-len(encoded) % 4), validate=True)
-            command = raw.decode("utf-16-le").lstrip("\ufeff").encode("utf-8")
-        except (ValueError, UnicodeDecodeError, binascii.Error):
-            return None
-        return command if _meaningful_output(command) else None
+        commands = []
+        for match in self._PATTERN.finditer(text):
+            encoded = match.group(1).encode("ascii")
+            try:
+                raw = base64.b64decode(
+                    encoded + b"=" * (-len(encoded) % 4), validate=True
+                )
+                command = raw.decode("utf-16-le").lstrip("\ufeff").encode("utf-8")
+            except (ValueError, UnicodeDecodeError, binascii.Error):
+                continue
+            if _meaningful_output(command):
+                commands.append(command)
+        return b"\n".join(commands) or None
 
     def can_decode(self, data: bytes) -> bool:
         return self._decode(data) is not None

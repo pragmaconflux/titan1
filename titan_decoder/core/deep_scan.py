@@ -139,10 +139,10 @@ class DeepScanner:
                 elif self.offline:
                     assert engine is not None
                     with block_network():
-                        report = engine.run_analysis(data)
+                        report = engine.run_application(data, static_checks=True)
                 else:
                     assert engine is not None
-                    report = engine.run_analysis(data)
+                    report = engine.run_application(data, static_checks=True)
                 if engine is not None:
                     self._run_detection_plugins(engine, report)
                 if allow_external_providers or self.config.get(
@@ -154,7 +154,8 @@ class DeepScanner:
                         allow_external=allow_external_providers and not self.offline,
                     )
                 if engine is not None:
-                    assurance.run_static_checks(report, engine.artifact_payloads())
+                    if "supervised" not in report["meta"]:
+                        assurance.run_static_checks(report, engine.artifact_payloads())
                     report["assurance"] = assurance.evaluate(report)
                 digest = sha256(data).hexdigest()
                 report_path = reports_dir / self._report_name(path, target, digest)

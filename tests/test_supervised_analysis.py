@@ -2,6 +2,7 @@
 
 import json
 import multiprocessing
+import sys
 import os
 from pathlib import Path
 import threading
@@ -61,6 +62,10 @@ def test_supervised_real_analysis_preserves_report():
     config = Config.__new__(Config)
     config._config = Config.DEFAULT_CONFIG.copy()
     expected = TitanEngine(config).run_analysis(b"hello ordinary world")
+    if sys.platform == "win32":
+        expected["analysis_outcome"]["limitations"].remove(
+            "operation_timeout_unenforced"
+        )
     for field in ("nodes", "iocs", "analysis_outcome"):
         assert report[field] == expected[field]
 

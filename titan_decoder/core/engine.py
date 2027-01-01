@@ -216,7 +216,7 @@ class TitanEngine:
         max_decompressed = int(self.config.get("max_data_size", 50 * 1024 * 1024))
         self.decoders: List[Decoder] = []
         if self.config.get("decoders", {}).get("recursive_base64", True):
-            self.decoders.append(RecursiveBase64Decoder())
+            self.decoders.append(RecursiveBase64Decoder(max_output=max_decompressed))
         if self.config.get("decoders", {}).get("base64", True):
             self.decoders.append(Base64Decoder())
         if self.config.get("decoders", {}).get("base64url", True):
@@ -232,7 +232,7 @@ class TitanEngine:
         if self.config.get("decoders", {}).get("zlib", True):
             self.decoders.append(ZlibDecoder(max_decompressed))
         if self.config.get("decoders", {}).get("hex", True):
-            self.decoders.append(HexDecoder())
+            self.decoders.append(HexDecoder(max_output=max_decompressed))
         if self.config.get("decoders", {}).get("rot13", True):
             self.decoders.append(Rot13Decoder())
         if self.config.get("decoders", {}).get("xor", True):
@@ -250,7 +250,7 @@ class TitanEngine:
         if self.config.get("decoders", {}).get("utf16", True):
             self.decoders.append(Utf16Decoder())
         if self.config.get("decoders", {}).get("ascii85", True):
-            self.decoders.append(Ascii85Decoder())
+            self.decoders.append(Ascii85Decoder(max_output=max_decompressed))
         if self.config.get("decoders", {}).get("raw_deflate", True):
             self.decoders.append(RawDeflateDecoder(max_decompressed))
         if self.config.get("decoders", {}).get("powershell_encoded_command", True):
@@ -276,10 +276,12 @@ class TitanEngine:
             enabled=self.config.get("decoders", {}).get("asn1", False)
         )
         self.qp_decoder = QuotedPrintableDecoder(
-            enabled=self.config.get("decoders", {}).get("quoted_printable", False)
+            max_output=max_decompressed,
+            enabled=self.config.get("decoders", {}).get("quoted_printable", False),
         )
         self.base32_decoder = Base32Decoder(
-            enabled=self.config.get("decoders", {}).get("base32", False)
+            max_output=max_decompressed,
+            enabled=self.config.get("decoders", {}).get("base32", False),
         )
         # Remember the configured enablement so smart-detection changes made
         # during one run can be undone before the next (run_analysis resets to
@@ -457,6 +459,7 @@ class TitanEngine:
         self._seen_hashes: set = set()
         self._node_cap_reached: bool = False
         self._analysis_limitations: set[str] = set()
+        self._anomalies: list[dict[str, Any]] = []
 
     def _emit_progress(
         self,
@@ -653,6 +656,15 @@ class TitanEngine:
                         operation_name=f"analyzer:{analyzer.name}",
                     ):
                         extracted = analyzer.analyze(data)
+                    for reason in getattr(analyzer, "anomalies", ()):
+                        self._analysis_limitations.add("parser_anomaly")
+                        self._anomalies.append(
+                            {
+                                "node_id": node.id,
+                                "analyzer": analyzer.name,
+                                "reason": reason,
+                            }
+                        )
                     if extracted:  # Only proceed if extraction succeeded
                         node.method = f"ANALYZE_{analyzer.name}"
                         node.analysis_state = "extracted"
@@ -745,6 +757,11 @@ class TitanEngine:
                             }
                         )
                     continue
+                if success and len(decoded) > self.config.get(
+                    "max_data_size", 50 * 1024 * 1024
+                ):
+                    self._analysis_limitations.add("decoder_output_limit")
+                    continue
                 if success and decoded != data:
                     # Calculate score for this decoding
                     score = self.scoring_engine.calculate_decode_score(
@@ -835,7 +852,15 @@ class TitanEngine:
         component failure.
         """
         try:
-            return bool(check(data))
+            seconds = (
+                self.decode_timeout_seconds
+                if kind == "decoder"
+                else self.analyzer_timeout_seconds
+            )
+            with self.resource_manager.timeout_context(
+                seconds, operation_name=f"probe:{component.name}"
+            ):
+                return bool(check(data))
         except Exception as e:
             logger.warning(f"{kind.capitalize()} {component.name} probe failed: {e}")
             if self.include_decision_trace:
@@ -1110,6 +1135,40 @@ class TitanEngine:
             "limitations": limitations,
         }
 
+    def run_application(
+        self, input_data: bytes, *, static_checks: bool = False
+    ) -> Dict[str, Any]:
+        """Application entry point. Raw worker payloads stay in the worker."""
+        from .supervised_analysis import analyze_supervised, windows_supervision
+
+        if not windows_supervision(self.config):
+            return self.run_analysis(input_data)
+        self._emit_progress("analysis", 5, "Starting supervised analysis")
+        timeout = float(self.config.get("analysis_timeout_seconds", 300))
+        max_input = int(self.config.get("max_data_size", 50 * 1024 * 1024))
+        max_output = int(
+            self.config.get("supervised_max_output_bytes", 16 * 1024 * 1024)
+        )
+        report = analyze_supervised(
+            input_data,
+            config=self.config,
+            timeout=timeout,
+            max_input_bytes=max_input,
+            max_output_bytes=max_output,
+            max_memory_mb=self.max_memory_mb,
+            cancel_event=self.cancel_event,
+            static_checks=static_checks,
+        )
+        report["meta"]["supervised"] = {
+            "enforced_by": "os_process_limits",
+            "timeout_seconds": timeout,
+            "max_input_bytes": max_input,
+            "max_output_bytes": max_output,
+            "max_memory_mb": self.max_memory_mb,
+        }
+        self._emit_progress("core_complete", 90, "Core analysis complete")
+        return report
+
     def run_analysis(self, input_data: bytes) -> Dict[str, Any]:
         """Run full analysis on input data."""
         self._emit_progress("initializing", 1, "Initializing analysis")
@@ -1126,6 +1185,7 @@ class TitanEngine:
         self._seen_hashes = set()
         self._node_cap_reached = False
         self._analysis_limitations = set()
+        self._anomalies = []
         self._record_unenforceable_bounds()
         self.decision_trace = []
         self._reset_optional_decoders()
@@ -1167,6 +1227,8 @@ class TitanEngine:
         report["analysis_outcome"] = self._build_analysis_outcome(input_data)
 
         report["run_manifest"] = self._build_run_manifest()
+        if self._anomalies:
+            report["anomalies"] = self._anomalies
 
         if self.include_decision_trace:
             report["decision_trace"] = self.decision_trace

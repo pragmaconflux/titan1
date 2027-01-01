@@ -39,6 +39,9 @@ def test_manifest_plugin_executes_in_a_different_process(tmp_path):
     _plugin(
         tmp_path,
         """import os
+import sys
+print("diagnostic", file=sys.stderr)
+print("plugin startup")
 from titan_decoder.plugins.api import DecodeResult, DecoderPlugin
 class Example(DecoderPlugin):
     name = 'Isolated'

@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from titan_decoder.config import Config
 from titan_decoder.core.engine import TitanEngine
@@ -149,8 +149,38 @@ class JobQueue:
                 "UPDATE jobs SET state='running', worker=?, updated=? WHERE id=? AND state='queued'",
                 (worker, now, row["id"]),
             )
+            leased = connection.execute(
+                "SELECT * FROM jobs WHERE id=?", (row["id"],)
+            ).fetchone()
             connection.execute("COMMIT")
-        return self.get(row["id"])
+        return dict(leased)
+
+    def finish_lease(
+        self,
+        job: dict[str, Any],
+        *,
+        publish: Callable[[], None] | None = None,
+        error: str | None = None,
+    ) -> bool:
+        """Fence late results and failures against a newer lease, even for the same worker."""
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                "UPDATE jobs SET state=?, error=?, updated=? WHERE id=? AND state='running' AND worker=? AND updated=?",
+                (
+                    "failed" if error is not None else "completed",
+                    error[:4096] if error is not None else None,
+                    time.time(),
+                    job["id"],
+                    job["worker"],
+                    job["updated"],
+                ),
+            )
+            if cursor.rowcount != 1:
+                return False
+            if publish is not None:
+                publish()
+            return True
 
     def complete(self, job_id: str) -> None:
         self._finish(job_id, "completed", None)
@@ -190,9 +220,10 @@ class TitanService:
         if job is None:
             return None
         try:
-            report = TitanEngine(self.config).run_analysis(self.store.get(job["id"]))
-            self.store.put_report(job["id"], report)
-            self.queue.complete(job["id"])
+            report = TitanEngine(self.config).run_application(self.store.get(job["id"]))
+            self.queue.finish_lease(
+                job, publish=lambda: self.store.put_report(job["id"], report)
+            )
         except Exception as error:
-            self.queue.fail(job["id"], f"{type(error).__name__}: {error}")
+            self.queue.finish_lease(job, error=f"{type(error).__name__}: {error}")
         return self.queue.get(job["id"])

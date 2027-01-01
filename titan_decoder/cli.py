@@ -965,7 +965,9 @@ def _report_profile(args, profiler, metrics, report) -> None:
 def run_analysis_stage(args, config, data):
     """Initialize the engine and run analysis (with optional profiling and the
     offline network guard). Returns ``(report, engine)``."""
-    if getattr(args, "supervised", False):
+    from .core.supervised_analysis import windows_supervision
+
+    if getattr(args, "supervised", False) or windows_supervision(config):
         return run_supervised_analysis_stage(args, config, data)
 
     try:
@@ -2309,11 +2311,15 @@ def run_batch_analysis(args, config):
             # Run analysis
             if getattr(args, "offline", False):
                 with block_network():
-                    report = engine.run_analysis(data)
+                    report = engine.run_application(
+                        data, static_checks=assurance_engine is not None
+                    )
                     report.setdefault("meta", {})
                     report["meta"]["network_blocked"] = is_network_blocked()
             else:
-                report = engine.run_analysis(data)
+                report = engine.run_application(
+                    data, static_checks=assurance_engine is not None
+                )
 
             report.setdefault("meta", {})
             report["meta"]["offline"] = bool(getattr(args, "offline", False))
@@ -2331,7 +2337,10 @@ def run_batch_analysis(args, config):
                     report,
                     allow_external=not getattr(args, "offline", False),
                 )
-                assurance_engine.run_static_checks(report, engine.artifact_payloads())
+                if "supervised" not in report["meta"]:
+                    assurance_engine.run_static_checks(
+                        report, engine.artifact_payloads()
+                    )
                 report["assurance"] = assurance_engine.evaluate(report)
 
             # Strict validation (contract enforcement)

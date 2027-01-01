@@ -348,9 +348,10 @@ def decompress_ovba(compressed: bytes, max_output: int = 16 * 1024 * 1024) -> by
         chunk_end = i + (chunk_size - 2)
         if chunk_flag == 0:
             # Raw (uncompressed) chunk: exactly 4096 bytes of data.
-            raw = compressed[i : i + 4096]
-            out += raw
-            i += 4096
+            if chunk_size != 4098 or chunk_end > n:
+                return b""
+            out += compressed[i : min(chunk_end, i + max_output - len(out))]
+            i = chunk_end
             continue
 
         chunk_data_end = min(chunk_end, n)
@@ -359,7 +360,7 @@ def decompress_ovba(compressed: bytes, max_output: int = 16 * 1024 * 1024) -> by
             flag_byte = compressed[i]
             i += 1
             for bit in range(8):
-                if i >= chunk_data_end:
+                if i >= chunk_data_end or len(out) >= max_output:
                     break
                 if not (flag_byte >> bit) & 1:
                     # Literal token: copy one byte verbatim.
@@ -381,8 +382,8 @@ def decompress_ovba(compressed: bytes, max_output: int = 16 * 1024 * 1024) -> by
                     length = (token & length_mask) + 3
                     offset = ((token & offset_mask) >> (16 - bit_count)) + 1
                     src = len(out) - offset
-                    if src < 0:
-                        continue
+                    if src < decompressed_chunk_start:
+                        return b""
                     for _ in range(length):
                         if len(out) >= max_output:
                             break

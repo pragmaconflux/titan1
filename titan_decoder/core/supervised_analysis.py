@@ -68,6 +68,7 @@ def _supervise(
     max_output_bytes: int,
     max_memory_mb: int,
     cancel_event: Any = None,
+    monitor_operations: bool = False,
 ) -> dict[str, Any]:
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be finite and positive")
@@ -76,6 +77,9 @@ def _supervise(
     if cancel_event is not None and cancel_event.is_set():
         raise AnalysisTerminated("cancelled")
     context = multiprocessing.get_context("spawn")
+    operation_deadline = context.RawValue("d", 0.0) if monitor_operations else None
+    if operation_deadline is not None:
+        args = (*args, operation_deadline)
     with tempfile.TemporaryDirectory(prefix="titan-analysis-") as directory:
         root = Path(directory)
         process = context.Process(
@@ -98,6 +102,12 @@ def _supervise(
                 if remaining <= 0:
                     raise AnalysisTerminated("timeout")
                 process.join(min(0.02, remaining))
+                if operation_deadline is not None:
+                    expiry = operation_deadline.value
+                    if expiry and time.monotonic() >= expiry:
+                        raise AnalysisTerminated("operation_timeout")
+                if time.monotonic() >= deadline:
+                    raise AnalysisTerminated("timeout")
                 if not process.is_alive():
                     break
             if process.exitcode != 0:
@@ -131,6 +141,7 @@ def _analyze(
     settings: dict[str, Any],
     static_checks: bool = False,
     yara_scan: bool = False,
+    operation_deadline: Any = None,
 ) -> dict[str, Any]:
     from ..config import Config
     from .engine import TitanEngine
@@ -142,6 +153,7 @@ def _analyze(
     config.config_file = Path.home() / ".titan_decoder" / "config.json"
     with block_network("supervised offline analysis"):
         engine = TitanEngine(config)
+        engine.resource_manager.operation_deadline = operation_deadline
         report = engine.run_analysis(data)
         # Anything that needs the raw artifact bytes has to run here: node
         # payloads are deliberately excluded from the serialized report, so
@@ -196,7 +208,13 @@ def analyze_supervised(
         max_output_bytes=max_output_bytes,
         max_memory_mb=max_memory_mb,
         cancel_event=cancel_event,
+        monitor_operations=sys.platform == "win32",
     )
+
+
+def windows_supervision(config: Any) -> bool:
+    """Manifest plugins have their own worker and need in-process artifact access."""
+    return sys.platform == "win32" and not config.get("plugin_dirs")
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -5,6 +5,8 @@ from __future__ import annotations
 import signal
 import sys
 import threading
+import time
+from typing import Any
 from contextlib import contextmanager
 from typing import Optional
 import logging
@@ -23,6 +25,7 @@ class ResourceManager:
 
     def __init__(self, config: dict):
         self.config = config
+        self.operation_deadline: Any = None
 
     @contextmanager
     def timeout_context(self, seconds: int, operation_name: str = "operation"):
@@ -35,6 +38,22 @@ class ResourceManager:
         operation unguarded instead. The run-level wall-clock deadline and
         memory checks in the engine still bound the overall analysis.
         """
+        if self.operation_deadline is not None and seconds > 0:
+            # The supervising process can interrupt even a native parser
+            # that never returns to Python. Never hold a lock across yield.
+            deadline = time.monotonic() + seconds
+            if self.operation_deadline.value:
+                raise TimeoutError("previous operation timed out")
+            self.operation_deadline.value = deadline
+            try:
+                yield
+            finally:
+                # Keep an expired deadline visible until the parent reaps us.
+                if time.monotonic() < deadline:
+                    self.operation_deadline.value = 0.0
+                else:
+                    raise TimeoutError(f"{operation_name} exceeded {seconds}s timeout")
+            return
         sigalrm = getattr(signal, "SIGALRM", None)
         alarm = getattr(signal, "alarm", None)
         can_use_alarm = (
@@ -76,7 +95,9 @@ class ResourceManager:
         when it cannot be enforced rather than discovering that a report
         claimed a limit nothing was checking.
         """
-        return self.check_memory_usage() is not None
+        return (
+            self.operation_deadline is not None or self.check_memory_usage() is not None
+        )
 
     def timeout_enforcement_available(self) -> bool:
         """Whether per-operation timeouts can actually interrupt an operation.
@@ -89,7 +110,7 @@ class ResourceManager:
         """
         sigalrm = getattr(signal, "SIGALRM", None)
         alarm = getattr(signal, "alarm", None)
-        return (
+        return self.operation_deadline is not None or (
             sigalrm is not None
             and callable(alarm)
             and threading.current_thread() is threading.main_thread()
