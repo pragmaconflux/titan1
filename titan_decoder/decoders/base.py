@@ -157,21 +157,37 @@ class Base64Decoder(Decoder):
 class RecursiveBase64Decoder(Decoder):
     """Recursive Base64 decoder."""
 
-    def __init__(self, max_depth: int = 3):
+    def __init__(
+        self, max_depth: int = 3, *, max_output: int = DEFAULT_MAX_DECOMPRESSED_SIZE
+    ):
+        self.max_output = max_output
         self.max_depth = max_depth
 
+    @staticmethod
+    def _candidate(data: bytes) -> bytes | None:
+        # Validate alphabet and padding without first decoding an entire layer.
+        compact = b"".join(data.split())
+        if len(compact) < 16 or len(compact) % 4:
+            return None
+        return compact if re.fullmatch(rb"[A-Za-z0-9+/]+={0,2}", compact) else None
+
     def can_decode(self, data: bytes) -> bool:
-        return looks_like_base64(data)
+        return self._candidate(data) is not None
 
     def decode(self, data: bytes) -> Tuple[bytes, bool]:
         depth = 0
         current = data
-        while depth < self.max_depth and looks_like_base64(current):
-            try:
-                current = base64.b64decode(current)
-                depth += 1
-            except Exception:
+        while depth < self.max_depth:
+            candidate = self._candidate(current)
+            if candidate is None:
                 break
+            if len(candidate.rstrip(b"=")) * 6 // 8 > self.max_output:
+                return data, False
+            try:
+                current = base64.b64decode(candidate, validate=True)
+            except binascii.Error:
+                break
+            depth += 1
         return current, depth > 0
 
     @property
@@ -363,12 +379,17 @@ class ZlibDecoder(Decoder):
 class HexDecoder(Decoder):
     """Hex decoder."""
 
+    def __init__(self, max_output: int = DEFAULT_MAX_DECOMPRESSED_SIZE):
+        self.max_output = max_output
+
     def can_decode(self, data: bytes) -> bool:
         return looks_like_hex(data)
 
     def decode(self, data: bytes) -> Tuple[bytes, bool]:
         try:
             text = data.decode("ascii").strip()
+            if len(text) > 2 * self.max_output:
+                return data, False
             return binascii.unhexlify(text), True
         except Exception:
             return data, False
@@ -1111,7 +1132,10 @@ class ASN1Decoder(Decoder):
 class QuotedPrintableDecoder(Decoder):
     """Quoted-Printable decoder - OFF BY DEFAULT (enables smart detection)."""
 
-    def __init__(self, enabled: bool = False):
+    def __init__(
+        self, enabled: bool = False, *, max_output: int = DEFAULT_MAX_DECOMPRESSED_SIZE
+    ):
+        self.max_output = max_output
         self.enabled = enabled
 
     def can_decode(self, data: bytes) -> bool:
@@ -1129,7 +1153,14 @@ class QuotedPrintableDecoder(Decoder):
         try:
             import quopri
 
+            # Soft line breaks can span most of the input. Remove them
+            # before bounding the remaining 3:1 hex escapes.
+            compact = data.replace(b"=\r\n", b"").replace(b"=\n", b"")
+            if len(compact) > 3 * self.max_output + 1:
+                return data, False
             decoded = quopri.decodestring(data)
+            if len(decoded) > self.max_output:
+                return data, False
             if decoded != data:
                 return decoded, True
             return data, False
@@ -1144,7 +1175,10 @@ class QuotedPrintableDecoder(Decoder):
 class Base32Decoder(Decoder):
     """Base32 decoder - OFF BY DEFAULT (enables smart detection)."""
 
-    def __init__(self, enabled: bool = False):
+    def __init__(
+        self, enabled: bool = False, *, max_output: int = DEFAULT_MAX_DECOMPRESSED_SIZE
+    ):
+        self.max_output = max_output
         self.enabled = enabled
 
     def can_decode(self, data: bytes) -> bool:
@@ -1173,6 +1207,8 @@ class Base32Decoder(Decoder):
             # Add padding if needed
             padding = (8 - len(text) % 8) % 8
             text += "=" * padding
+            if len(text.rstrip("=")) * 5 // 8 > self.max_output:
+                return data, False
             decoded = base64.b32decode(text)
             return decoded, True
         except Exception:

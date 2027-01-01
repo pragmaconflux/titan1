@@ -6,7 +6,7 @@ import json
 import re
 
 from .base import Analyzer
-from ..emulation import X86ConstantEmulator
+from ..emulation import X86ConstantEmulator, X86EmulationResult
 
 
 class X86ShellcodeEmulationAnalyzer(Analyzer):
@@ -14,6 +14,7 @@ class X86ShellcodeEmulationAnalyzer(Analyzer):
 
     def __init__(self, max_source: int = 1024 * 1024, max_steps: int = 4096):
         self.max_source = max_source
+        self._pending: tuple[bytes, X86EmulationResult, list[str]] | None = None
         self.emulator = X86ConstantEmulator(max_steps=max_steps, max_stack=max_source)
 
     @property
@@ -25,13 +26,18 @@ class X86ShellcodeEmulationAnalyzer(Analyzer):
         return frozenset({"x86_emulation.json"})
 
     def can_analyze(self, data: bytes) -> bool:
+        self._pending = None
         if not 10 <= len(data) <= self.max_source:
             return False
         window = data[:128]
         if sum(byte in (0x68, 0x6A) for byte in window) < 2:
             return False
         result = self.emulator.run(data)
-        return len(result.stack) >= 8 and bool(self._strings(result.stack))
+        strings = self._strings(result.stack)
+        if len(result.stack) < 8 or not strings:
+            return False
+        self._pending = (data, result, strings)
+        return True
 
     @staticmethod
     def _strings(data: bytes) -> list[str]:
@@ -43,12 +49,12 @@ class X86ShellcodeEmulationAnalyzer(Analyzer):
         )[:128]
 
     def analyze(self, data: bytes) -> list[tuple[str, bytes]]:
-        if not self.can_analyze(data):
-            return []
-        result = self.emulator.run(data)
-        strings = self._strings(result.stack)
-        if not strings and result.steps < 2:
-            return []
+        if self._pending is None or self._pending[0] is not data:
+            if not self.can_analyze(data):
+                return []
+        assert self._pending is not None
+        _, result, strings = self._pending
+        self._pending = None
         metadata = {
             "architecture": "x86-32",
             "steps": result.steps,

@@ -12,6 +12,14 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def high_entropy(value: Any) -> bool:
+    """One threshold across artifact ranking, intelligence and report risk."""
+    try:
+        return float(value) >= 7.5
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 class RiskScoringEngine:
     """Compute risk scores for analyses.
 
@@ -137,8 +145,8 @@ class RiskScoringEngine:
 
         # High entropy (encrypted/packed)
         entropy_score = 0
-        for node in nodes[:3]:  # Check first 3 nodes
-            if node.get("entropy", 0) > 7.5:
+        for node in nodes:
+            if high_entropy(node.get("entropy")):
                 entropy_score += self.WEIGHT_HIGH_ENTROPY
                 reasons.append("High entropy payload detected")
                 break

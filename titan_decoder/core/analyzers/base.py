@@ -99,8 +99,30 @@ class CarvedArtifact(Protocol):
     def encoding(self) -> str: ...
 
 
+def archive_label(filename: str) -> str:
+    """Flat display label with a stable identity for nested or sanitized names."""
+    normalized = filename.replace("\\", "/")
+    leaf = normalized.rsplit("/", 1)[-1]
+    clean = (
+        "".join(c for c in leaf if c.isalnum() or c in "._- ").strip(". ")
+        or "extracted_file"
+    )
+    if clean == filename and len(clean) <= 160:
+        return clean
+    identity = sha256(filename.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{identity}_{clean[-143:]}"
+
+
 class Analyzer(ABC):
     """Base class for all analyzers."""
+
+    anomalies: tuple[str, ...] = ()
+
+    def _record_failure(self, stage: str, error: Exception) -> None:
+        # Keep diagnostics bounded and avoid leaking member contents.
+        reason = f"{stage}:{type(error).__name__}"
+        if reason not in self.anomalies and len(self.anomalies) < 16:
+            self.anomalies += (reason,)
 
     @abstractmethod
     def can_analyze(self, data: bytes) -> bool:
@@ -189,6 +211,7 @@ class ZipAnalyzer(Analyzer):
 
     def analyze(self, data: bytes) -> List[Tuple[str, bytes]]:
         """Analyze ZIP file with safety checks."""
+        self.anomalies = ()
         final_extracted: List[Tuple[str, bytes]] = []
         total_size = 0
 
@@ -217,9 +240,8 @@ class ZipAnalyzer(Analyzer):
                     final_extracted.append((safe_filename, content))
                     total_size += content_size
 
-        except Exception:
-            # Invalid ZIP or other error
-            pass
+        except Exception as exc:
+            self._record_failure("archive", exc)
 
         return final_extracted
 
@@ -239,6 +261,9 @@ class ZipAnalyzer(Analyzer):
                     # Wrong password, unsupported method, or corrupt entry: skip
                     # this member, keep its siblings.
                     continue
+            else:
+                if "member_unreadable" not in self.anomalies:
+                    self.anomalies += ("member_unreadable",)
         return extracted
 
     def _pre_scan_zip(self, zip_file: zipfile.ZipFile) -> List[zipfile.ZipInfo]:
@@ -282,21 +307,7 @@ class ZipAnalyzer(Analyzer):
 
         return safe_files
 
-    def _sanitize_filename(self, filename: str) -> str:
-        """Sanitize filename to prevent path traversal and other issues."""
-        import os
-
-        # Remove path separators and normalize
-        safe_name = os.path.basename(filename)
-
-        # Remove any remaining dangerous characters
-        safe_name = "".join(c for c in safe_name if c.isalnum() or c in "._- ")
-
-        # Ensure it's not empty
-        if not safe_name:
-            safe_name = "extracted_file"
-
-        return safe_name
+    _sanitize_filename = staticmethod(archive_label)
 
     @property
     def name(self) -> str:
@@ -333,6 +344,7 @@ class TarAnalyzer(Analyzer):
 
     def analyze(self, data: bytes) -> List[Tuple[str, bytes]]:
         """Analyze TAR file with safety checks."""
+        self.anomalies = ()
         final_extracted: List[Tuple[str, bytes]] = []
         total_size = 0
 
@@ -361,9 +373,8 @@ class TarAnalyzer(Analyzer):
                     final_extracted.append((safe_filename, content))
                     total_size += content_size
 
-        except Exception:
-            # Invalid TAR or other error
-            pass
+        except Exception as exc:
+            self._record_failure("archive", exc)
 
         return final_extracted
 
@@ -381,8 +392,8 @@ class TarAnalyzer(Analyzer):
                     continue
                 content = stream.read()
                 extracted.append((member, content))
-            except Exception:
-                # Skip files that can't be read
+            except Exception as exc:
+                self._record_failure("member", exc)
                 continue
         return extracted
 
@@ -421,21 +432,7 @@ class TarAnalyzer(Analyzer):
 
         return safe_members
 
-    def _sanitize_filename(self, filename: str) -> str:
-        """Sanitize filename to prevent path traversal and other issues."""
-        import os
-
-        # Remove path separators and normalize
-        safe_name = os.path.basename(filename)
-
-        # Remove any remaining dangerous characters
-        safe_name = "".join(c for c in safe_name if c.isalnum() or c in "._- ")
-
-        # Ensure it's not empty
-        if not safe_name:
-            safe_name = "extracted_file"
-
-        return safe_name
+    _sanitize_filename = staticmethod(archive_label)
 
     @property
     def name(self) -> str:
@@ -617,6 +614,9 @@ class PEAnalyzer(Analyzer):
     def analyze(self, data: bytes) -> List[Tuple[str, bytes]]:
         """Extract PE metadata without executing the file."""
         metadata = self._extract_pe_metadata(data)
+        self.anomalies = (
+            ("metadata_parse_failed",) if not metadata or "error" in metadata else ()
+        )
         if metadata:
             import json
 
@@ -1568,7 +1568,10 @@ class PEAnalyzer(Analyzer):
             return metadata
 
         except Exception as e:
-            return {"error": f"Failed to parse PE metadata: {str(e)}"}
+            return {
+                "error": f"Failed to parse PE metadata: {type(e).__name__}",
+                "anomalies": ["metadata_parse_failed"],
+            }
 
     @property
     def name(self) -> str:
@@ -1592,6 +1595,9 @@ class ELFAnalyzer(Analyzer):
     def analyze(self, data: bytes) -> List[Tuple[str, bytes]]:
         """Extract ELF metadata without executing the file."""
         metadata = self._extract_elf_metadata(data)
+        self.anomalies = (
+            ("metadata_parse_failed",) if not metadata or "error" in metadata else ()
+        )
         if metadata:
             # Return metadata as JSON string
             import json
@@ -1824,7 +1830,10 @@ class ELFAnalyzer(Analyzer):
             return metadata
 
         except Exception as e:
-            return {"error": f"Failed to parse ELF metadata: {str(e)}"}
+            return {
+                "error": f"Failed to parse ELF metadata: {type(e).__name__}",
+                "anomalies": ["metadata_parse_failed"],
+            }
 
     @property
     def name(self) -> str:

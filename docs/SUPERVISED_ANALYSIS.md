@@ -1,11 +1,23 @@
-# Supervised core analysis (opt-in)
+# Supervised core analysis
 
-This first increment runs the core decoder/analyzer in a disposable spawned
-process. The standalone module returns core analysis only. DeepScanner and the
-deep-scan CLI can now opt in and run the existing static checks inside the same
-worker, retaining access to extracted payload bytes. Other CLI, desktop,
-workbench and service paths remain unchanged. A successful report is not a
-clean verdict.
+On Windows, built-in analysis from the desktop, workbench, CLI, batch,
+deep scanner, interactive console and service runs in a spawned worker by
+default. The parent watches the run deadline, cancellation and individual
+probe, analyzer and decoder deadlines. A stuck component terminates the
+whole worker. A timeout yields no verdict. Check `meta.supervised` in a
+single-file application report to confirm which bounds were enforced.
+
+Direct library use of `TitanEngine.run_analysis` keeps raw nodes in the
+caller and uses cooperative checks on Windows. Use `analyze_supervised` for
+process enforcement. Application runs with configured plugin directories
+or discoverable user plugins also retain in-process access to the graph.
+Isolated manifest plugins have separate subprocess timeouts and memory limits.
+Explicit `--supervised` runs built-ins only, rejects configured plugin
+directories and does not load user plugins from the home directory.
+
+The standalone module returns core analysis only. The application can run
+static checks in the same worker to access extracted bytes. A successful
+worker exit alone says nothing about the sample's verdict.
 
 From an installed checkout:
 
@@ -24,9 +36,7 @@ and YARA checks, risk/intelligence, assurance verdicts, report persistence, and
 explicitly requested quarantine. It has no per-parser progress stream yet.
 Worker failures are `INDETERMINATE` entries in the summary's `errors`, never
 successful results; they produce no report or quarantine action. The CLI exits
-nonzero on errors, cancellation, or a candidate-count limit. Existing
-unsupervised behavior is unchanged. External providers (including Authenticode)
-and plugin directories are rejected in this mode rather than silently skipped.
+nonzero on errors, cancellation, or a candidate-count limit. Explicit deep-scan supervision rejects external providers (including Authenticode) and plugin directories.
 
 DeepScanner uses `analysis_timeout_seconds`, `max_memory_mb`, `max_data_size`,
 and `supervised_max_output_bytes` (default 16 MiB). Timeout and memory values
@@ -65,7 +75,7 @@ the child. Use the usual `if __name__ == '__main__'` guard in calling scripts.
 
 This is not a security sandbox. Native code and the host filesystem remain in
 the trusted base. Descendant process lifecycle containment, OS network and
-filesystem restrictions, per-parser deadlines, streaming progress, and retained
+filesystem restrictions, per-parser progress streaming and retained
 partial evidence are not implemented. Parent JSON parsing also uses memory;
 its bound is the serialized report cap, not the worker's allocation limit.
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import signal
 import sys
 import threading
+import time
+from typing import Any
 from contextlib import contextmanager
 from typing import Optional
 import logging
@@ -23,18 +25,32 @@ class ResourceManager:
 
     def __init__(self, config: dict):
         self.config = config
+        self.operation_deadline: Any = None
 
     @contextmanager
     def timeout_context(self, seconds: int, operation_name: str = "operation"):
         """Context manager for enforcing timeouts on operations.
 
-        SIGALRM-based timeouts only work on POSIX and only from the main
-        thread. Elsewhere (Windows, worker threads) ``signal.signal`` raises,
-        and since the engine swallows per-decoder exceptions that would
-        silently disable every decoder/analyzer — so fall back to running the
-        operation unguarded instead. The run-level wall-clock deadline and
-        memory checks in the engine still bound the overall analysis.
+        Supervised Windows operations publish deadlines to the parent.
+        Direct calls use SIGALRM on the POSIX main thread. Other direct
+        callers get cooperative run-level checks and a report limitation.
         """
+        if self.operation_deadline is not None and seconds > 0:
+            # The supervising process can interrupt even a native parser
+            # that never returns to Python. Never hold a lock across yield.
+            deadline = time.monotonic() + seconds
+            if self.operation_deadline.value:
+                raise TimeoutError("previous operation timed out")
+            self.operation_deadline.value = deadline
+            try:
+                yield
+            finally:
+                # Keep an expired deadline visible until the parent reaps us.
+                if time.monotonic() < deadline:
+                    self.operation_deadline.value = 0.0
+                else:
+                    raise TimeoutError(f"{operation_name} exceeded {seconds}s timeout")
+            return
         sigalrm = getattr(signal, "SIGALRM", None)
         alarm = getattr(signal, "alarm", None)
         can_use_alarm = (
@@ -76,20 +92,19 @@ class ResourceManager:
         when it cannot be enforced rather than discovering that a report
         claimed a limit nothing was checking.
         """
-        return self.check_memory_usage() is not None
+        return (
+            self.operation_deadline is not None or self.check_memory_usage() is not None
+        )
 
     def timeout_enforcement_available(self) -> bool:
         """Whether per-operation timeouts can actually interrupt an operation.
 
-        SIGALRM is POSIX-only and main-thread-only, so this is False on
-        Windows and in every worker thread -- including the desktop UI's
-        analysis thread, which is the default entry point on all platforms.
-        The run-level wall-clock deadline still applies between operations,
-        but a parser that never returns cannot be interrupted.
+        The Windows supervisor watches shared operation deadlines. Without
+        that supervisor this requires SIGALRM on the main thread.
         """
         sigalrm = getattr(signal, "SIGALRM", None)
         alarm = getattr(signal, "alarm", None)
-        return (
+        return self.operation_deadline is not None or (
             sigalrm is not None
             and callable(alarm)
             and threading.current_thread() is threading.main_thread()

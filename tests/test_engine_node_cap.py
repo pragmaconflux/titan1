@@ -1,12 +1,8 @@
 """Regression tests for the global node-count cap on extracted/decoded content.
 
-Recursion into decoded content and analyzer-extracted files is marked
-``is_decoded_content=True``, which makes ``should_prune_node`` return False and
-skips the pre-analysis prune check. That is intentional for *score* pruning
-(we always want to follow a successful decode), but it also bypassed the
-count-based caps, so a small crafted nested archive could fan out to millions
-of nodes (max_node_count unenforced) and exhaust memory. A hard global
-node-count guard now applies to all content.
+Extraction and decoding are exhaustive by default. The global node cap
+must apply with or without the optional expansion policy, even for a
+small archive that fans out into many nested members.
 """
 
 import io

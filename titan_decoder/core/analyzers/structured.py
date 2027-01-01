@@ -15,7 +15,7 @@ import tempfile
 from typing import Any, Iterable
 import zipfile
 
-from .base import ZIP_ERRORS, Analyzer, bounded_summary
+from .base import ZIP_ERRORS, Analyzer, bounded_summary, archive_label
 from ...decoders.advanced import (
     JavaScriptEscapeDecoder,
     JavaScriptEmulationDecoder,
@@ -1365,6 +1365,7 @@ class OptionalArchiveAnalyzer(Analyzer):
         )
 
     def analyze(self, data: bytes) -> list[tuple[str, bytes]]:
+        self.anomalies = ()
         if data.startswith(self._SEVEN_ZIP):
             return self._seven_zip(data)
         if data.startswith(self._RAR):
@@ -1385,9 +1386,10 @@ class OptionalArchiveAnalyzer(Analyzer):
                 item = archive[name]
                 content = bytes(item.buf)
                 if len(content) <= self.max_item:
-                    collector.add(_safe_name(str(name)), content)
+                    collector.add(archive_label(str(name)), content)
             return collector.items
-        except Exception:
+        except Exception as exc:
+            self._record_failure("cab", exc)
             return []
 
     def _seven_zip(self, data: bytes) -> list[tuple[str, bytes]]:
@@ -1441,9 +1443,10 @@ class OptionalArchiveAnalyzer(Analyzer):
                         with resolved.open("rb") as stream:
                             content = stream.read(self.max_item + 1)
                         if len(content) <= self.max_item:
-                            collector.add(_safe_name(name), content)
+                            collector.add(archive_label(name), content)
                 return collector.items
-        except Exception:
+        except Exception as exc:
+            self._record_failure("seven_zip", exc)
             return []
 
     def _rar(self, data: bytes) -> list[tuple[str, bytes]]:
@@ -1460,9 +1463,10 @@ class OptionalArchiveAnalyzer(Analyzer):
                         and info.file_size / info.compress_size > self.max_ratio
                     ):
                         continue
-                    collector.add(_safe_name(info.filename), archive.read(info))
+                    collector.add(archive_label(info.filename), archive.read(info))
             return collector.items
-        except Exception:
+        except Exception as exc:
+            self._record_failure("rar", exc)
             return []
 
     def _iso(self, data: bytes) -> list[tuple[str, bytes]]:
@@ -1489,11 +1493,12 @@ class OptionalArchiveAnalyzer(Analyzer):
                         image.get_file_from_iso_fp(output, iso_path=path)
                         content = output.getvalue()
                         if len(content) <= self.max_item:
-                            collector.add(_safe_name(path), content)
+                            collector.add(archive_label(path), content)
                         if len(collector.items) >= self.max_artifacts:
                             return collector.items
             finally:
                 image.close()
             return collector.items
-        except Exception:
+        except Exception as exc:
+            self._record_failure("iso", exc)
             return []

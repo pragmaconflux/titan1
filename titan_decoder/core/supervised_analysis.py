@@ -68,6 +68,7 @@ def _supervise(
     max_output_bytes: int,
     max_memory_mb: int,
     cancel_event: Any = None,
+    monitor_operations: bool = False,
 ) -> dict[str, Any]:
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be finite and positive")
@@ -76,6 +77,9 @@ def _supervise(
     if cancel_event is not None and cancel_event.is_set():
         raise AnalysisTerminated("cancelled")
     context = multiprocessing.get_context("spawn")
+    operation_deadline = context.RawValue("d", 0.0) if monitor_operations else None
+    if operation_deadline is not None:
+        args = (*args, operation_deadline)
     with tempfile.TemporaryDirectory(prefix="titan-analysis-") as directory:
         root = Path(directory)
         process = context.Process(
@@ -98,6 +102,12 @@ def _supervise(
                 if remaining <= 0:
                     raise AnalysisTerminated("timeout")
                 process.join(min(0.02, remaining))
+                if operation_deadline is not None:
+                    expiry = operation_deadline.value
+                    if expiry and time.monotonic() >= expiry:
+                        raise AnalysisTerminated("operation_timeout")
+                if time.monotonic() >= deadline:
+                    raise AnalysisTerminated("timeout")
                 if not process.is_alive():
                     break
             if process.exitcode != 0:
@@ -131,18 +141,34 @@ def _analyze(
     settings: dict[str, Any],
     static_checks: bool = False,
     yara_scan: bool = False,
+    profile: bool = False,
+    operation_deadline: Any = None,
 ) -> dict[str, Any]:
     from ..config import Config
     from .engine import TitanEngine
     from .offline_guard import block_network
 
     # Snapshot configuration without reading a second user config in the worker.
-    config = Config.__new__(Config)
+    config = Config(load_user_config=False)
     config._config = settings
-    config.config_file = Path.home() / ".titan_decoder" / "config.json"
     with block_network("supervised offline analysis"):
-        engine = TitanEngine(config)
-        report = engine.run_analysis(data)
+        engine = TitanEngine(config, load_user_plugins=False)
+        engine.resource_manager.operation_deadline = operation_deadline
+        if profile:
+            from dataclasses import asdict
+            from .profiling import PerformanceProfiler
+
+            profiler = PerformanceProfiler()
+            with profiler.profile(enable_cprofile=True) as metrics:
+                report = engine.run_analysis(data)
+            report["_worker_profile"] = asdict(metrics)
+        else:
+            report = engine.run_analysis(data)
+        limitations = report["analysis_outcome"]["limitations"]
+        if "memory_limit_reached" in limitations:
+            raise AnalysisTerminated("memory_limit")
+        if "analysis_timeout_reached" in limitations:
+            raise AnalysisTerminated("timeout")
         # Anything that needs the raw artifact bytes has to run here: node
         # payloads are deliberately excluded from the serialized report, so
         # the parent cannot scan them afterwards. A caller that skipped these
@@ -171,6 +197,7 @@ def analyze_supervised(
     cancel_event: Any = None,
     static_checks: bool = False,
     yara_scan: bool = False,
+    profile: bool = False,
 ) -> dict[str, Any]:
     """Return a core report or raise AnalysisTerminated; never return partial JSON.
 
@@ -191,12 +218,22 @@ def analyze_supervised(
         raise ValueError("supervised analysis does not yet support external plugins")
     return _supervise(
         _analyze,
-        (data, settings, static_checks, yara_scan),
+        (data, settings, static_checks, yara_scan, profile),
         timeout=timeout,
         max_output_bytes=max_output_bytes,
         max_memory_mb=max_memory_mb,
         cancel_event=cancel_event,
+        monitor_operations=sys.platform == "win32",
     )
+
+
+def windows_supervision(config: Any) -> bool:
+    """Manifest plugins have their own worker and need in-process artifact access."""
+    if sys.platform != "win32" or config.get("plugin_dirs"):
+        return False
+    from ..plugins import PluginManager
+
+    return PluginManager.default_plugin_directory() is None
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -2,6 +2,7 @@
 
 import json
 import multiprocessing
+import sys
 import os
 from pathlib import Path
 import threading
@@ -61,8 +62,31 @@ def test_supervised_real_analysis_preserves_report():
     config = Config.__new__(Config)
     config._config = Config.DEFAULT_CONFIG.copy()
     expected = TitanEngine(config).run_analysis(b"hello ordinary world")
+    if sys.platform == "win32":
+        expected["analysis_outcome"]["limitations"] = [
+            item
+            for item in expected["analysis_outcome"]["limitations"]
+            if item not in {"operation_timeout_unenforced", "memory_bound_unenforced"}
+        ]
     for field in ("nodes", "iocs", "analysis_outcome"):
         assert report[field] == expected[field]
+
+
+def test_unused_user_directory_does_not_change_manifest(tmp_path, monkeypatch):
+    from titan_decoder.core.engine import TitanEngine
+    from titan_decoder.plugins import PluginManager
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    config = Config(load_user_config=False)
+    expected = TitanEngine(config, load_user_plugins=False).run_analysis(b"hello")
+    root = tmp_path / ".titan_decoder" / "plugins"
+    for create in (False, True):
+        if create:
+            root.mkdir(parents=True)
+        actual = TitanEngine(config).run_analysis(b"hello")
+        assert actual["run_manifest"] == expected["run_manifest"]
+    (root / "titan-plugin.json").touch()
+    assert PluginManager.default_plugin_directory() == root
 
 
 def test_memory_limit_setup_failure_prevents_operation(tmp_path, monkeypatch):

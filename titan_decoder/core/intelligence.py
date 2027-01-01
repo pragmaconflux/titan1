@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from .risk_scoring import high_entropy
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
 
 
@@ -116,7 +117,7 @@ class IntelligenceEngine:
             )
 
         high_entropy_nodes = [
-            node for node in nodes if self._safe_float(node.get("entropy")) >= 7.5
+            node for node in nodes if high_entropy(node.get("entropy"))
         ]
         if high_entropy_nodes:
             add_signal(
@@ -195,11 +196,34 @@ class IntelligenceEngine:
             "version": "1.0",
             "intelligence_score": score,
             "classification": classification,
-            "confidence": round(score / 100.0, 2),
+            "confidence": self.evidence_confidence(
+                signals, report.get("analysis_outcome") or {}
+            ),
             "signals": signals,
             "top_artifacts": self.rank_nodes(nodes, limit=5),
             "recommendation": recommendation,
         }
+
+    @staticmethod
+    def evidence_confidence(
+        signals: list[dict[str, Any]], outcome: Mapping[str, Any]
+    ) -> float:
+        """Heuristic breadth of corroborating evidence, not a probability.
+
+        One URL can also produce domains and IPs. Count that family once.
+        Risk reuses the signals and supplies no independent corroboration.
+        """
+        families = {
+            "network"
+            if item["code"].startswith("network_")
+            else "obfuscation"
+            if item["code"] in {"deep_obfuscation", "high_entropy"}
+            else item["code"]
+            for item in signals
+            if item["code"] != "risk_alignment"
+        }
+        support = (0.0, 0.25, 0.5, 0.7, 0.85, 0.95)[min(len(families), 5)]
+        return round(support * 0.5, 3) if outcome.get("complete") is False else support
 
     def rank_nodes(
         self,
@@ -215,7 +239,7 @@ class IntelligenceEngine:
             decode_score = self._safe_float(node.get("decode_score"))
             preview = str(node.get("content_preview") or node.get("preview") or "")
 
-            if entropy >= 7.5:
+            if high_entropy(entropy):
                 points += 20
                 reasons.append("high entropy")
             if depth >= 4:

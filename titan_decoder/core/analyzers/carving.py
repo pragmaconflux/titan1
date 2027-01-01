@@ -87,6 +87,7 @@ class EmbeddedPayloadAnalyzer(Analyzer):
 
     def __init__(self, config: Dict[str, Any] | None = None):
         self.config = config or {}
+        self._pending: tuple[bytes, List[CarvedPayload]] | None = None
         self.max_artifacts = int(self.config.get("max_carved_artifacts", 8))
         self.max_artifact_size = int(
             self.config.get("max_carved_artifact_size", 4 * 1024 * 1024)
@@ -179,7 +180,13 @@ class EmbeddedPayloadAnalyzer(Analyzer):
         return bounded
 
     def can_analyze(self, data: bytes) -> bool:
-        return bool(self.carve(data))
+        self._pending = None
+        found = self.carve(data)
+        if found:
+            self._pending = (data, found)
+        return bool(found)
 
     def analyze(self, data: bytes) -> List[Tuple[str, bytes]]:
-        return [(payload.name, payload.data) for payload in self.carve(data)]
+        pending, self._pending = self._pending, None
+        found = pending[1] if pending and pending[0] is data else self.carve(data)
+        return [(payload.name, payload.data) for payload in found]

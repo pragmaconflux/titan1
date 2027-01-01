@@ -148,9 +148,9 @@ class EnhancedInteractiveApp(InteractiveApp):
                 from ..core.offline_guard import block_network
 
                 with block_network():
-                    report = self._configured_engine().run_analysis(data)
+                    report = self._configured_engine().run_application(data)
             else:
-                report = self._configured_engine().run_analysis(data)
+                report = self._configured_engine().run_application(data)
         except Exception as exc:  # keep the UI alive on engine errors
             self._print(self.st.red(f"  Analysis failed: {exc}"))
             return

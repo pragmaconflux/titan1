@@ -1918,6 +1918,42 @@
       "mutation": "truncate-half",
       "expected_recognition": false,
       "expected_match": false
+    },
+    {
+      "id": "ascii85-size-bound",
+      "kind": "decoder",
+      "component": "ASCII85",
+      "case_class": "size_bound",
+      "data_text": "<~zzzzz~>",
+      "component_overrides": {
+        "max_output": 4
+      },
+      "expected_recognition": false,
+      "expected_match": false
+    },
+    {
+      "id": "recursivebase64-size-bound",
+      "kind": "decoder",
+      "component": "RecursiveBase64",
+      "case_class": "size_bound",
+      "data_text": "SGVsbG8gV29ybGQh",
+      "component_overrides": {
+        "max_output": 4
+      },
+      "expected_recognition": true,
+      "expected_match": false
+    },
+    {
+      "id": "hex-size-bound",
+      "kind": "decoder",
+      "component": "Hex",
+      "case_class": "size_bound",
+      "data_text": "4142434445464748494a4b4c4d4e4f50",
+      "component_overrides": {
+        "max_output": 4
+      },
+      "expected_recognition": true,
+      "expected_match": false
     }
   ]
 }

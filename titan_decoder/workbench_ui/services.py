@@ -172,9 +172,13 @@ class WorkbenchServices:
             from titan_decoder.core.offline_guard import block_network
 
             with block_network():
-                report = engine.run_analysis(data)
+                report = engine.run_application(
+                    data, static_checks=bool(self.config.get("enable_assurance", True))
+                )
         else:
-            report = engine.run_analysis(data)
+            report = engine.run_application(
+                data, static_checks=bool(self.config.get("enable_assurance", True))
+            )
         if self.cancel_event.is_set():
             raise RuntimeError("Analysis cancelled.")
         self._progress(
@@ -196,7 +200,8 @@ class WorkbenchServices:
                     allow_external=not self.state.offline,
                 )
             assurance = AssuranceEngine(self.config._config)
-            assurance.run_static_checks(report, engine.artifact_payloads())
+            if "supervised" not in report["meta"]:
+                assurance.run_static_checks(report, engine.artifact_payloads())
             report["assurance"] = assurance.evaluate(report)
         self._progress(
             {"stage": "complete", "percent": 100, "message": "Analysis complete"}

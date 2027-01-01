@@ -455,7 +455,7 @@ def test_optional_7z_analyzer_extracts_with_current_py7zr_api():
     data = output.getvalue()
     analyzer = OptionalArchiveAnalyzer()
     assert analyzer.can_analyze(data)
-    assert dict(analyzer.analyze(data)) == {"evidence.txt": payload}
+    assert dict(analyzer.analyze(data)) == {"1c83dcdbd54978c9_evidence.txt": payload}
 
 
 def test_optional_iso_analyzer_uses_complete_member_paths():
@@ -471,7 +471,7 @@ def test_optional_iso_analyzer_uses_complete_member_paths():
     data = output.getvalue()
     analyzer = OptionalArchiveAnalyzer()
     assert analyzer.can_analyze(data)
-    assert dict(analyzer.analyze(data)) == {"EVIDENCE.TXT1": payload}
+    assert dict(analyzer.analyze(data)) == {"44e020e370c2bb29_EVIDENCE.TXT1": payload}
 
 
 def test_optional_cab_analyzer_extracts_members():

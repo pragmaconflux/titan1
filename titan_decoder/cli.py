@@ -23,25 +23,38 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Titan Decoder Engine - Advanced payload analysis tool"
     )
+    mode = parser.add_mutually_exclusive_group()
+    verbosity = parser.add_mutually_exclusive_group()
+    redaction = parser.add_mutually_exclusive_group()
     parser.add_argument(
         "--version",
         action="version",
         version=f"titan {TITAN_VERSION}",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--interactive",
         "-i",
         action="store_true",
         help="Launch the interactive menu-driven UI (same as the 'titan' command)",
     )
-    parser.add_argument("--file", "-f", type=Path, help="Input file to analyze")
     parser.add_argument(
+        "--deterministic-report",
+        action="store_true",
+        help="Use a content-derived report ID, sorted JSON and omit run timings",
+    )
+    parser.add_argument(
+        "--intelligent-pruning",
+        action="store_true",
+        help="Stop expanding low-quality or costly branches and report skipped nodes",
+    )
+    mode.add_argument("--file", "-f", type=Path, help="Input file to analyze")
+    mode.add_argument(
         "--batch", type=Path, help="Directory containing files to analyze in batch mode"
     )
     parser.add_argument(
         "--batch-pattern", default="*", help="Glob pattern for batch mode (default: *)"
     )
-    parser.add_argument(
+    mode.add_argument(
         "--deep-scan",
         type=Path,
         help="Recursively analyze a file or directory without executing samples",
@@ -94,12 +107,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="copy",
         help="Copy to quarantine (default) or move after a verified vault copy",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--quarantine-list",
         action="store_true",
         help="List recoverable quarantine records as JSON and exit",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--quarantine-restore",
         metavar="RECORD_ID",
         help="Restore one quarantine record and exit",
@@ -114,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow an explicit quarantine restore to replace its destination",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--calibrate",
         type=Path,
         metavar="CORPUS_JSON",
@@ -142,7 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="json",
         help="Control stdout output when --out is not set (default: json)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--print-schema-version",
         action="store_true",
         help="Print the current report schema version as JSON and exit",
@@ -157,12 +170,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="List available/enabled analyzers as JSON and exit",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--list-rule-packs",
         action="store_true",
         help="List configured detection rule packs and exit",
     )
-    parser.add_argument(
+    verbosity.add_argument(
         "--verbose", "-v", action="store_true", help="Enable verbose logging"
     )
     parser.add_argument(
@@ -185,12 +198,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         help="Fail if the JSON report exceeds this size (guards huge outputs)",
     )
-    parser.add_argument(
+    verbosity.add_argument(
         "--quiet",
         action="store_true",
         help="Suppress non-error status output (keeps output clean)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--doctor",
         action="store_true",
         help="Run self-checks and print a JSON diagnostic report",
@@ -200,7 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Store the report in a local vault and index IOCs for later search",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--vault-search",
         type=str,
         help="Search the local vault for an exact IOC/indicator value and exit",
@@ -210,12 +223,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         help="Optional IOC type filter for --vault-search (e.g., urls, ipv4_public)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--vault-list-recent",
         type=int,
         help="List recent vault runs as JSON and exit",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--vault-prune-days",
         type=int,
         help="Delete vault entries older than N days and exit",
@@ -355,13 +368,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Additional plugin directory to load (repeatable)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--plugin-validate",
         action="append",
         type=Path,
         help="Validate a manifest plugin directory and exit (repeatable)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--plugin-list",
         action="store_true",
         help="List discovered plugins (including load errors) and exit",
@@ -389,7 +402,7 @@ def build_parser() -> argparse.ArgumentParser:
             "and the optional yara-python dependency. Can be repeated."
         ),
     )
-    parser.add_argument(
+    mode.add_argument(
         "--rules-validate",
         action="append",
         type=Path,
@@ -408,7 +421,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Write the cross-case correlation report (relationships) to a JSON file",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--correlation-search",
         action="append",
         metavar="[TYPE:]VALUE",
@@ -489,13 +502,13 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["MEDIUM", "HIGH", "CRITICAL"],
         help="Exit non-zero if risk_assessment risk_level is at/above this level",
     )
-    parser.add_argument(
+    redaction.add_argument(
         "--enable-redaction",
         action="store_true",
         default=True,
         help="Enable PII redaction in logs (default: enabled)",
     )
-    parser.add_argument(
+    redaction.add_argument(
         "--no-redaction",
         action="store_false",
         dest="enable_redaction",
@@ -717,6 +730,9 @@ def handle_info_commands(args, config) -> "int | None":
 def apply_runtime_config(args, config) -> None:
     """Apply offline override, analysis profiles, depth/artifact overrides, and
     set up logging. Runs after early-exit commands, before analysis."""
+    for option in ("deterministic_report", "intelligent_pruning"):
+        if getattr(args, option, False):
+            config.set(option, True)
     # Hard offline override: disable all outbound enrichment regardless of config.
     config.set("plugin_offline", bool(args.offline))
     if args.offline:
@@ -892,6 +908,7 @@ def run_supervised_analysis_stage(args, config, data):
             max_memory_mb=bounds["max_memory_mb"],
             static_checks=True,
             yara_scan=bool(config.get("enable_yara", False)),
+            profile=bool(args.perf_profile),
         )
     except AnalysisTerminated as exc:
         print(
@@ -908,6 +925,11 @@ def run_supervised_analysis_stage(args, config, data):
         sys.exit(1)
 
     report.setdefault("meta", {})
+    if args.perf_profile:
+        from .core.profiling import PerformanceMetrics, PerformanceProfiler
+
+        metrics = PerformanceMetrics(**report.pop("_worker_profile"))
+        _report_profile(args, PerformanceProfiler(), metrics, report)
     # Record what was actually enforced rather than a bare flag. The engine
     # reports bounds it *cannot* enforce in-process; this is the other half of
     # that contract, naming the ones the OS held for this run.
@@ -965,7 +987,9 @@ def _report_profile(args, profiler, metrics, report) -> None:
 def run_analysis_stage(args, config, data):
     """Initialize the engine and run analysis (with optional profiling and the
     offline network guard). Returns ``(report, engine)``."""
-    if getattr(args, "supervised", False):
+    from .core.supervised_analysis import windows_supervision
+
+    if getattr(args, "supervised", False) or windows_supervision(config):
         return run_supervised_analysis_stage(args, config, data)
 
     try:
@@ -1758,7 +1782,9 @@ def write_outputs_stage(
             sys.exit(1)
 
     # Pre-serialize report once (used for stdout + file + size guard)
-    report_json = json.dumps(report, indent=2)
+    report_json = json.dumps(
+        report, indent=2, sort_keys=bool(config.get("deterministic_report", False))
+    )
 
     # Report size guard (optional)
     max_mb = config.get("max_report_size_mb")
@@ -1774,7 +1800,7 @@ def write_outputs_stage(
     # Output results with error handling
     if args.out:
         try:
-            args.out.write_text(report_json)
+            args.out.write_text(report_json, encoding="utf-8", newline="\n")
             if not args.quiet:
                 print(f"Report saved to {args.out}", file=sys.stderr)
         except PermissionError:
@@ -2309,11 +2335,15 @@ def run_batch_analysis(args, config):
             # Run analysis
             if getattr(args, "offline", False):
                 with block_network():
-                    report = engine.run_analysis(data)
+                    report = engine.run_application(
+                        data, static_checks=assurance_engine is not None
+                    )
                     report.setdefault("meta", {})
                     report["meta"]["network_blocked"] = is_network_blocked()
             else:
-                report = engine.run_analysis(data)
+                report = engine.run_application(
+                    data, static_checks=assurance_engine is not None
+                )
 
             report.setdefault("meta", {})
             report["meta"]["offline"] = bool(getattr(args, "offline", False))
@@ -2331,7 +2361,10 @@ def run_batch_analysis(args, config):
                     report,
                     allow_external=not getattr(args, "offline", False),
                 )
-                assurance_engine.run_static_checks(report, engine.artifact_payloads())
+                if "supervised" not in report["meta"]:
+                    assurance_engine.run_static_checks(
+                        report, engine.artifact_payloads()
+                    )
                 report["assurance"] = assurance_engine.evaluate(report)
 
             # Strict validation (contract enforcement)
@@ -2340,7 +2373,11 @@ def run_batch_analysis(args, config):
                 if not ok:
                     raise ValueError(f"Strict validation failed: {errors}")
 
-            report_json = json.dumps(report, indent=2)
+            report_json = json.dumps(
+                report,
+                indent=2,
+                sort_keys=bool(config.get("deterministic_report", False)),
+            )
 
             # Report size guard (optional)
             max_mb = config.get("max_report_size_mb")

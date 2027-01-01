@@ -89,6 +89,21 @@ class PluginManager:
         self.manifest_plugins: dict[str, LoadedPlugin] = {}
         self.errors: list[dict[str, str]] = []
 
+    @staticmethod
+    def default_plugin_directory() -> Path | None:
+        """Only include the implicit user directory when it has plugin candidates."""
+        root = Path.home() / ".titan_decoder" / "plugins"
+        if not root.is_dir():
+            return None
+        if (root / PLUGIN_MANIFEST_FILENAME).is_file():
+            return root
+        for child in root.iterdir():
+            if child.suffix == ".py" and child.is_file():
+                return root
+            if child.is_dir() and (child / PLUGIN_MANIFEST_FILENAME).is_file():
+                return root
+        return None
+
     def add_plugin_dir(self, plugin_dir: Path):
         """Add a directory to search for plugins."""
         plugin_dir = Path(plugin_dir)

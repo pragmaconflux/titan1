@@ -561,7 +561,9 @@ class CorrelationRulesEngine:
         if not nodes:
             return False
 
-        root = nodes[0]
+        root = next((node for node in nodes if node.get("parent") is None), None)
+        if root is None:
+            return False
         root_entropy = root.get("entropy", 0)
         root_preview = str(root.get("content_preview") or "")
         has_executable_magic = root_preview.startswith(("MZ", "\x7fELF", "ELF"))

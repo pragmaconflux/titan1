@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+from contextlib import redirect_stdout, nullcontext
+from ..core.process_limits import memory_limit
 import json
 import os
 from pathlib import Path
@@ -146,7 +148,19 @@ def main() -> None:
     request = json.load(sys.stdin)
     limits = request.get("limits")
     limits = limits if isinstance(limits, dict) else {}
-    _apply_resource_limits(limits)
+    if os.name != "nt":
+        _apply_resource_limits(limits)
+    bound = (
+        memory_limit(int(limits.get("max_memory_mb", 512)) * 1024 * 1024)
+        if os.name == "nt"
+        else nullcontext()
+    )
+    with bound, redirect_stdout(sys.stderr):
+        encoded = _execute(plugin_path, request, limits)
+    print(encoded)
+
+
+def _execute(plugin_path: Path, request: dict[str, Any], limits: dict[str, Any]) -> str:
     manifest_value = request.get("manifest")
     if not isinstance(manifest_value, dict):
         raise ValueError("plugin worker request has no manifest")
@@ -159,7 +173,7 @@ def main() -> None:
     limit = int(limits.get("max_output_bytes", 16 * 1024 * 1024))
     if len(encoded.encode("utf-8")) > limit:
         raise ValueError("plugin result exceeded the configured output limit")
-    print(encoded)
+    return encoded
 
 
 if __name__ == "__main__":
