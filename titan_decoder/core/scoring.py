@@ -39,6 +39,26 @@ class ScoringEngine:
         "XOR": 5,  # Expensive: brute force + repeating-key column analysis
         "ZIP": 3,
         "TAR": 3,
+        # Pin the historical medium cost until comparative measurements
+        # justify changing decoder selection on ambiguous payloads.
+        "ASCII85": 3,
+        "ASN.1": 3,
+        "Base32": 3,
+        "Base58": 3,
+        "Base91": 3,
+        "Brotli": 3,
+        "HTMLEntity": 3,
+        "JavaScriptEmulation": 3,
+        "JavaScriptEscape": 3,
+        "OLE": 3,
+        "PDF": 3,
+        "PowerShellEncodedCommand": 3,
+        "QuotedPrintable": 3,
+        "RawDeflate": 3,
+        "URLDecoder": 3,
+        "UUEncode": 3,
+        "UnicodeEscape": 3,
+        "Zstandard": 3,
     }
 
     # Structural patterns that indicate meaningful decoding.
@@ -270,46 +290,49 @@ class PruningEngine:
         content_type: str = "Unknown",
         is_decoded_content: bool = False,
     ) -> bool:
-        """Enhanced pruning decision with multiple policy layers."""
+        """Compatibility predicate for callers that only need a decision."""
+        return (
+            self.prune_reason(
+                None if is_decoded_content else node_score,
+                depth,
+                current_node_count,
+                data_size,
+                content_type,
+            )
+            is not None
+        )
 
-        # Always allow decoded content to be analyzed (don't prune successful decodes)
-        if is_decoded_content:
-            return False
-
-        # Depth limit
+    def prune_reason(
+        self,
+        node_score: float | None,
+        depth: int,
+        current_node_count: int,
+        data_size: int,
+        content_type: str,
+    ) -> str | None:
+        """Unscored extractions still have structural limits, never an invented score."""
         if depth > self.max_depth:
-            return True
-
-        # Depth-based node count limits
-        if self.policies["enable_depth_based_limits"]:
-            depth_limit = self.depth_limits.get(depth, 3)
-            if current_node_count >= depth_limit:
-                return True
-
-        # Global node count limit
+            return "depth_limit"
         if current_node_count >= self.max_nodes:
-            return True
-
-        # Score threshold
-        if node_score < self.min_score_threshold:
-            return True
-
-        # Size sanity check (prevent zip bombs, etc.)
-        max_size = self.config.get("max_data_size", 50 * 1024 * 1024)  # 50MB default
-        if data_size > max_size:
-            return True
-
-        # Quality-based pruning
-        if self.policies["enable_quality_pruning"]:
-            if self._is_low_quality_content(node_score, content_type, depth):
-                return True
-
-        # Resource-aware pruning
-        if self.policies["enable_resource_pruning"]:
-            if self._is_resource_intensive(data_size, depth):
-                return True
-
-        return False
+            return "node_limit"
+        if data_size > self.config.get("max_data_size", 50 * 1024 * 1024):
+            return "size_limit"
+        if self.policies[
+            "enable_depth_based_limits"
+        ] and current_node_count >= self.depth_limits.get(depth, 3):
+            return "depth_budget"
+        if node_score is not None:
+            if node_score < self.min_score_threshold:
+                return "score_threshold"
+            if self.policies["enable_quality_pruning"] and self._is_low_quality_content(
+                node_score, content_type, depth
+            ):
+                return "low_quality"
+        if self.policies["enable_resource_pruning"] and self._is_resource_intensive(
+            data_size, depth
+        ):
+            return "resource_budget"
+        return None
 
     def _is_low_quality_content(
         self, score: float, content_type: str, depth: int

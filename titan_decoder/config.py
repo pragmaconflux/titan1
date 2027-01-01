@@ -17,6 +17,8 @@ class Config:
         "max_data_size": 50 * 1024 * 1024,  # 50MB
         # Resource limits / timeouts
         "analysis_timeout_seconds": 300,
+        "deterministic_report": False,
+        "intelligent_pruning": False,
         "decode_timeout_seconds": 10,
         "analyzer_timeout_seconds": 10,
         "max_memory_mb": 1024,

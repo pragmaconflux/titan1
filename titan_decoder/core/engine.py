@@ -154,6 +154,7 @@ class TitanEngine:
         *,
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: Any = None,
+        load_user_plugins: bool = True,
     ):
         self.config = config or Config()
         self.progress_callback = progress_callback
@@ -423,7 +424,8 @@ class TitanEngine:
 
         # Add default plugin directory
         default_plugin_dir = Path.home() / ".titan_decoder" / "plugins"
-        self.plugin_manager.add_plugin_dir(default_plugin_dir)
+        if load_user_plugins:
+            self.plugin_manager.add_plugin_dir(default_plugin_dir)
 
         # Add built-in plugin directory
         builtin_plugin_dir = Path(__file__).parent.parent / "plugins"
@@ -492,11 +494,12 @@ class TitanEngine:
         data: bytes,
         parent_id: Optional[int] = None,
         depth: int = 0,
-        is_decoded_content: bool = False,
+        is_decoded_content: bool = False,  # Legacy positional parameter; policies now use candidate_score.
         artifact_name: Optional[str] = None,
         is_analyzer_metadata: bool = False,
         produced_by: Optional[str] = None,
         source_offset: Optional[int] = None,
+        candidate_score: float | None = None,
     ) -> None:
         """Recursively analyze a blob of data with intelligent scoring and pruning."""
         if self._cancelled():
@@ -526,11 +529,7 @@ class TitanEngine:
             logger.warning(f"Max recursion depth reached at depth {depth}")
             return
 
-        # Global node-count cap. This MUST apply to decoded/extracted content
-        # too: is_decoded_content bypasses every score/count pruning rule below,
-        # so without this hard stop a small crafted nested archive fans out to
-        # millions of nodes (max_node_count is otherwise unenforced once you are
-        # inside decoded content), exhausting memory well before the timeout.
+        # The global cap applies to every path, independent of pruning policy.
         if len(self.nodes) >= self.pruning_engine.max_nodes:
             if not self._node_cap_reached:
                 self._node_cap_reached = True
@@ -539,22 +538,6 @@ class TitanEngine:
                     f"Max node count ({self.pruning_engine.max_nodes}) reached; "
                     "stopping further analysis"
                 )
-            return
-
-        # For root node and decoded content, always analyze. For speculative branches, check pruning.
-        if (
-            not is_decoded_content
-            and depth > 0
-            and self.pruning_engine.should_prune_node(
-                node_score=0.0,  # Will be calculated after analysis
-                depth=depth,
-                current_node_count=len(self.nodes),
-                data_size=len(data),
-                content_type="Unknown",  # Will be determined during analysis
-                is_decoded_content=is_decoded_content,
-            )
-        ):
-            logger.info(f"Pruning node at depth {depth} (pre-analysis check)")
             return
 
         node = AnalysisNode(data, parent_id, depth, "ANALYZE")
@@ -570,6 +553,36 @@ class TitanEngine:
             node_id=node.id,
             depth=depth,
         )
+
+        # Preserve bytes, lineage and the reason for every skipped expansion.
+        # Do not mark a pruned node seen: a shallower occurrence may be useful.
+        if (
+            depth
+            and not is_analyzer_metadata
+            and self.config.get("intelligent_pruning", False)
+        ):
+            reason = self.pruning_engine.prune_reason(
+                candidate_score,
+                depth,
+                len(self.nodes) - 1,
+                len(data),
+                node.content_type,
+            )
+            if reason:
+                node.pruned = True
+                node.analysis_state = "pruned"
+                node.termination_reason = f"Pruned by policy: {reason}."
+                self._analysis_limitations.add("policy_pruning")
+                if self.include_decision_trace:
+                    self.decision_trace.append(
+                        {
+                            "node_id": node.id,
+                            "type": "pruning",
+                            "reason": reason,
+                            "score": candidate_score,
+                        }
+                    )
+                return
 
         # Check for duplicate content (hash deduplication), O(1) via running set.
         if node.sha256 in self._seen_hashes:
@@ -680,10 +693,7 @@ class TitanEngine:
                         node.decode_score = archive_score
                         node.decoder_used = analyzer.name
 
-                        # Analyze each extracted file. Extracted content is
-                        # never score-pruned (is_decoded_content=True); the
-                        # depth limit and global node cap inside analyze_blob
-                        # are what bound the fan-out.
+                        # Archive-wide scores cannot measure individual members.
                         metadata_names: frozenset[str] = getattr(
                             analyzer, "metadata_artifact_names", frozenset()
                         )
@@ -692,7 +702,6 @@ class TitanEngine:
                                 content,
                                 node.id,
                                 depth + 1,
-                                is_decoded_content=True,
                                 artifact_name=name,
                                 is_analyzer_metadata=name in metadata_names,
                             )
@@ -805,7 +814,9 @@ class TitanEngine:
             )
 
             # Continue analysis with decoded data
-            self.analyze_blob(best_decoded, node.id, depth + 1, is_decoded_content=True)
+            self.analyze_blob(
+                best_decoded, node.id, depth + 1, candidate_score=best_score
+            )
             return  # Stop after successful decoding
 
         # No successful decoding or analysis
@@ -939,7 +950,6 @@ class TitanEngine:
                     payload.data,
                     node.id,
                     depth + 1,
-                    is_decoded_content=True,
                     artifact_name=payload.name,
                     produced_by=analyzer.name,
                     source_offset=payload.offset,
@@ -1098,10 +1108,7 @@ class TitanEngine:
             "operation_timeout_unenforced",
         }:
             status = "limited"
-            summary = (
-                "Analysis stopped at a configured safety limit; the payload may be "
-                "only partially interpreted."
-            )
+            summary = "Analysis was limited. Review limitations and node reasons for incomplete results."
         elif opaque_nodes and transformed_nodes:
             status = "partial_decode"
             summary = (
@@ -1172,7 +1179,12 @@ class TitanEngine:
     def run_analysis(self, input_data: bytes) -> Dict[str, Any]:
         """Run full analysis on input data."""
         self._emit_progress("initializing", 1, "Initializing analysis")
-        analysis_id = str(uuid.uuid4())
+        deterministic = bool(self.config.get("deterministic_report", False))
+        analysis_id = str(
+            uuid.uuid5(uuid.NAMESPACE_URL, "titan:sha256:" + sha256(input_data))
+            if deterministic
+            else uuid.uuid4()
+        )
         started_wall = datetime.now(timezone.utc)
         self._analysis_started_monotonic = time.monotonic()
         self._analysis_deadline_monotonic = (
@@ -1223,6 +1235,13 @@ class TitanEngine:
             "nodes": [node.to_dict() for node in self.nodes],
             "iocs": extract_iocs(all_text),
         }
+
+        if deterministic:
+            for key in ("started_at", "finished_at", "duration_ms"):
+                report["meta"].pop(key)
+            report["meta"]["deterministic"] = True
+            for event in self.decision_trace:
+                event.pop("duration_ms", None)
 
         report["analysis_outcome"] = self._build_analysis_outcome(input_data)
 

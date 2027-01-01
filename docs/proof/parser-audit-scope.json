@@ -73,7 +73,7 @@
   "source_files": [
     {
       "path": "titan_decoder/core/analyzers/base.py",
-      "sha256": "6670719368899ffdcf1f945d399fb42a9e8ef6541f756aa3fbd24f296ab914f0"
+      "sha256": "3b1e33bad83623dca04a660330b7adee33d62bf1847defebf1f7cc70ffcd91ce"
     },
     {
       "path": "titan_decoder/core/analyzers/carving.py",
@@ -93,19 +93,19 @@
     },
     {
       "path": "titan_decoder/core/analyzers/structured.py",
-      "sha256": "cd56cd88d7879a1eb0a2ba88adce11bdb962976db3ed217498b1f92ad69a40aa"
+      "sha256": "05926050c2d230e909c40b3f6a41a518d9d5b0b00f7bed74db2ca8c45a6a1743"
     },
     {
       "path": "titan_decoder/decoders/advanced.py",
-      "sha256": "201a160a4aae289eace36070c8a43ac3f8f0224533d05cc90ed9b109b0647049"
+      "sha256": "31e9f4ea9e4a41b29656bd3baa624af2f7918beb0680ef205c6ed0d093ff28d9"
     },
     {
       "path": "titan_decoder/decoders/base.py",
-      "sha256": "f7a9acfff49b8e63f32fba12856015bb34f6bcbc87d277f5f178700d47eb77d4"
+      "sha256": "b37c1b4c8156430ff5e4eb05f1def0bdcec0d2bb26210d48857e3e2cc2e91e7c"
     },
     {
       "path": "titan_decoder/decoders/cfb.py",
-      "sha256": "e84ac28e46968f3a579c9b879cbf98100d6c20b00e72a9a697f50ff4a47a3558"
+      "sha256": "ee6be1d2496f57f5568a9dc4c11118b07c89308e6938a12c5a113806895efbf7"
     },
     {
       "path": "titan_decoder/decoders/pdf.py",

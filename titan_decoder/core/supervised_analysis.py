@@ -141,6 +141,7 @@ def _analyze(
     settings: dict[str, Any],
     static_checks: bool = False,
     yara_scan: bool = False,
+    profile: bool = False,
     operation_deadline: Any = None,
 ) -> dict[str, Any]:
     from ..config import Config
@@ -152,9 +153,23 @@ def _analyze(
     config._config = settings
     config.config_file = Path.home() / ".titan_decoder" / "config.json"
     with block_network("supervised offline analysis"):
-        engine = TitanEngine(config)
+        engine = TitanEngine(config, load_user_plugins=False)
         engine.resource_manager.operation_deadline = operation_deadline
-        report = engine.run_analysis(data)
+        if profile:
+            from dataclasses import asdict
+            from .profiling import PerformanceProfiler
+
+            profiler = PerformanceProfiler()
+            with profiler.profile(enable_cprofile=True) as metrics:
+                report = engine.run_analysis(data)
+            report["_worker_profile"] = asdict(metrics)
+        else:
+            report = engine.run_analysis(data)
+        limitations = report["analysis_outcome"]["limitations"]
+        if "memory_limit_reached" in limitations:
+            raise AnalysisTerminated("memory_limit")
+        if "analysis_timeout_reached" in limitations:
+            raise AnalysisTerminated("timeout")
         # Anything that needs the raw artifact bytes has to run here: node
         # payloads are deliberately excluded from the serialized report, so
         # the parent cannot scan them afterwards. A caller that skipped these
@@ -183,6 +198,7 @@ def analyze_supervised(
     cancel_event: Any = None,
     static_checks: bool = False,
     yara_scan: bool = False,
+    profile: bool = False,
 ) -> dict[str, Any]:
     """Return a core report or raise AnalysisTerminated; never return partial JSON.
 
@@ -203,7 +219,7 @@ def analyze_supervised(
         raise ValueError("supervised analysis does not yet support external plugins")
     return _supervise(
         _analyze,
-        (data, settings, static_checks, yara_scan),
+        (data, settings, static_checks, yara_scan, profile),
         timeout=timeout,
         max_output_bytes=max_output_bytes,
         max_memory_mb=max_memory_mb,
@@ -214,7 +230,13 @@ def analyze_supervised(
 
 def windows_supervision(config: Any) -> bool:
     """Manifest plugins have their own worker and need in-process artifact access."""
-    return sys.platform == "win32" and not config.get("plugin_dirs")
+    if sys.platform != "win32" or config.get("plugin_dirs"):
+        return False
+    plugins = Path.home() / ".titan_decoder" / "plugins"
+    return not plugins.is_dir() or not any(
+        path.suffix == ".py" or (path / "titan-plugin.json").is_file()
+        for path in plugins.iterdir()
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

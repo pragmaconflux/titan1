@@ -63,9 +63,11 @@ def test_supervised_real_analysis_preserves_report():
     config._config = Config.DEFAULT_CONFIG.copy()
     expected = TitanEngine(config).run_analysis(b"hello ordinary world")
     if sys.platform == "win32":
-        expected["analysis_outcome"]["limitations"].remove(
-            "operation_timeout_unenforced"
-        )
+        expected["analysis_outcome"]["limitations"] = [
+            item
+            for item in expected["analysis_outcome"]["limitations"]
+            if item not in {"operation_timeout_unenforced", "memory_bound_unenforced"}
+        ]
     for field in ("nodes", "iocs", "analysis_outcome"):
         assert report[field] == expected[field]
 

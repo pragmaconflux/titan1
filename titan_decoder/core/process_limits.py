@@ -29,6 +29,23 @@ def memory_limit(limit_bytes: int) -> Iterator[None]:
     import ctypes
     from ctypes import wintypes
 
+    # A Job Object constrains future allocations. Refuse a limit already
+    # exceeded by interpreter startup and deserialization of the input.
+    class ProcessMemory(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
     class BasicLimits(ctypes.Structure):
         _fields_ = [
             ("PerProcessUserTimeLimit", ctypes.c_longlong),
@@ -81,6 +98,20 @@ def memory_limit(limit_bytes: int) -> Iterator[None]:
     kernel.AssignProcessToJobObject.restype = wintypes.BOOL
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.K32GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(ProcessMemory),
+        wintypes.DWORD,
+    ]
+    kernel.K32GetProcessMemoryInfo.restype = wintypes.BOOL
+    counters = ProcessMemory()
+    counters.cb = ctypes.sizeof(counters)
+    if not kernel.K32GetProcessMemoryInfo(
+        kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if counters.PrivateUsage >= limit_bytes:
+        raise MemoryError("Worker startup exceeds memory allocation limit")
     job = kernel.CreateJobObjectW(None, None)
     if not job:
         raise ctypes.WinError(ctypes.get_last_error())

@@ -58,8 +58,10 @@ def built_in_rule_ids(
     )
 
 
-def evaluate() -> Dict:
-    cfg = Config()
+def evaluate(*, intelligent_pruning: bool = False) -> Dict:
+    cfg = Config.__new__(Config)
+    cfg._config = Config.DEFAULT_CONFIG.copy()
+    cfg.set("intelligent_pruning", intelligent_pruning)
     cfg.set("max_recursion_depth", 8)
     cfg.set("max_node_count", 200)
     engine = TitanEngine(cfg)
