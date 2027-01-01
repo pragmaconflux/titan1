@@ -72,6 +72,23 @@ def test_supervised_real_analysis_preserves_report():
         assert report[field] == expected[field]
 
 
+def test_unused_user_directory_does_not_change_manifest(tmp_path, monkeypatch):
+    from titan_decoder.core.engine import TitanEngine
+    from titan_decoder.plugins import PluginManager
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    config = Config(load_user_config=False)
+    expected = TitanEngine(config, load_user_plugins=False).run_analysis(b"hello")
+    root = tmp_path / ".titan_decoder" / "plugins"
+    for create in (False, True):
+        if create:
+            root.mkdir(parents=True)
+        actual = TitanEngine(config).run_analysis(b"hello")
+        assert actual["run_manifest"] == expected["run_manifest"]
+    (root / "titan-plugin.json").touch()
+    assert PluginManager.default_plugin_directory() == root
+
+
 def test_memory_limit_setup_failure_prevents_operation(tmp_path, monkeypatch):
     @contextmanager
     def unavailable(_limit):

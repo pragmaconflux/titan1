@@ -423,9 +423,10 @@ class TitanEngine:
             self.plugin_manager.add_plugin_dir(Path(plugin_dir))
 
         # Add default plugin directory
-        default_plugin_dir = Path.home() / ".titan_decoder" / "plugins"
         if load_user_plugins:
-            self.plugin_manager.add_plugin_dir(default_plugin_dir)
+            default_plugin_dir = PluginManager.default_plugin_directory()
+            if default_plugin_dir is not None:
+                self.plugin_manager.add_plugin_dir(default_plugin_dir)
 
         # Add built-in plugin directory
         builtin_plugin_dir = Path(__file__).parent.parent / "plugins"

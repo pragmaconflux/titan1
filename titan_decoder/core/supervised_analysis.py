@@ -231,11 +231,9 @@ def windows_supervision(config: Any) -> bool:
     """Manifest plugins have their own worker and need in-process artifact access."""
     if sys.platform != "win32" or config.get("plugin_dirs"):
         return False
-    plugins = Path.home() / ".titan_decoder" / "plugins"
-    return not plugins.is_dir() or not any(
-        path.suffix == ".py" or (path / "titan-plugin.json").is_file()
-        for path in plugins.iterdir()
-    )
+    from ..plugins import PluginManager
+
+    return PluginManager.default_plugin_directory() is None
 
 
 def main(argv: list[str] | None = None) -> int:
